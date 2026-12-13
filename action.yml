@@ -87,10 +87,37 @@ runs:
 
         if [ -n "$RELEASE_BASE_URL" ]; then
           release_url="${RELEASE_BASE_URL%/}"
-        elif [ "$VERSION" = "latest" ]; then
-          release_url="https://github.com/${REPOSITORY}/releases/latest/download"
         else
-          release_url="https://github.com/${REPOSITORY}/releases/download/${VERSION}"
+          if [[ ! "$REPOSITORY" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+            printf 'repository must be in owner/repo form.\n' >&2
+            exit 1
+          fi
+          if [[ ! "$VERSION" =~ ^[A-Za-z0-9._+-]+$ ]]; then
+            printf 'version contains invalid characters.\n' >&2
+            exit 1
+          fi
+          if [ "$VERSION" = "latest" ]; then
+            release_url="https://github.com/${REPOSITORY}/releases/latest/download"
+          else
+            release_url="https://github.com/${REPOSITORY}/releases/download/${VERSION}"
+          fi
+        fi
+
+        if [[ "$release_url" == *$'\n'* || "$release_url" == *$'\r'* ]]; then
+          printf 'release-base-url must not contain newlines.\n' >&2
+          exit 1
+        fi
+        https_url_re='^https://([A-Za-z0-9._-]+|\[[0-9A-Fa-f:]+\])(:[0-9]+)?(/[A-Za-z0-9._~/%+-]*)?$'
+        loopback_http_re='^http://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?(/[A-Za-z0-9._~/%+-]*)?$'
+        if [[ "$release_url" =~ $https_url_re ]]; then
+          curl_proto="=https"
+          curl_proto_redir="=https"
+        elif [[ "$release_url" =~ $loopback_http_re ]]; then
+          curl_proto="=http"
+          curl_proto_redir="=https,http"
+        else
+          printf 'release-base-url must use https:// (or http:// only for loopback hosts).\n' >&2
+          exit 1
         fi
 
         install_dir="$REQUESTED_INSTALL_DIR"
@@ -131,7 +158,14 @@ runs:
         tmp_dir="$(mktemp -d)"
         trap 'rm -rf "$tmp_dir"' EXIT
 
-        curl -fsSLo "${tmp_dir}/${archive}" "${release_url}/${archive}"
+        curl -fsSL \
+          --proto "$curl_proto" \
+          --proto-redir "$curl_proto_redir" \
+          --max-redirs 5 \
+          --connect-timeout 15 \
+          --max-time 120 \
+          -o "${tmp_dir}/${archive}" \
+          -- "${release_url}/${archive}"
         printf '%s  %s\n' "$expected_sha256" "$archive" > "${tmp_dir}/${archive}.sha256"
         if command -v shasum > /dev/null; then
           (cd "$tmp_dir" && shasum -a 256 -c "${archive}.sha256")
@@ -223,6 +257,10 @@ runs:
         PACKAGE_MAZE_TOKEN: ${{ steps.exchange.outputs.token }}
       run: |
         set -euo pipefail
+        if [[ "$PACKAGE_MAZE_TOKEN" == *$'\n'* || "$PACKAGE_MAZE_TOKEN" == *$'\r'* || ! "$PACKAGE_MAZE_TOKEN" =~ ^[A-Za-z0-9._~:+=-]+$ ]]; then
+          printf 'PackageMaze token returned by exchange contains invalid characters.\n' >&2
+          exit 1
+        fi
         printf 'token=%s\n' "$PACKAGE_MAZE_TOKEN" >> "$GITHUB_OUTPUT"
 
     - name: Show PackageMaze Build
@@ -233,6 +271,18 @@ runs:
         BUILD_URL: ${{ steps.exchange.outputs.build_url }}
       run: |
         set -euo pipefail
+        if [[ "$BUILD_NUMBER" == *$'\n'* || "$BUILD_NUMBER" == *$'\r'* || ! "$BUILD_NUMBER" =~ ^[A-Za-z0-9._-]+$ ]]; then
+          printf 'PackageMaze Build number contains invalid characters.\n' >&2
+          exit 1
+        fi
+        if [ -n "$BUILD_URL" ]; then
+          https_url_re='^https://([A-Za-z0-9._-]+|\[[0-9A-Fa-f:]+\])(:[0-9]+)?(/[A-Za-z0-9._~/%+-]*)?$'
+          loopback_http_re='^http://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?(/[A-Za-z0-9._~/%+-]*)?$'
+          if [[ "$BUILD_URL" == *$'\n'* || "$BUILD_URL" == *$'\r'* ]] || { [[ ! "$BUILD_URL" =~ $https_url_re ]] && [[ ! "$BUILD_URL" =~ $loopback_http_re ]]; }; then
+            printf 'PackageMaze Build URL must be a single-line https:// URL.\n' >&2
+            exit 1
+          fi
+        fi
         printf 'PackageMaze Build #%s: %s\n' "$BUILD_NUMBER" "$BUILD_URL"
 
     - id: docker-secrets
@@ -251,6 +301,13 @@ runs:
           printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
         }
 
+        has_newline() {
+          [[ "$1" == *$'\n'* || "$1" == *$'\r'* ]]
+        }
+
+        https_url_re='^https://([A-Za-z0-9._-]+|\[[0-9A-Fa-f:]+\])(:[0-9]+)?(/[A-Za-z0-9._~/%+-]*)?$'
+        loopback_http_re='^http://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?(/[A-Za-z0-9._~/%+-]*)?$'
+
         exchange_file="$(mktemp "${RUNNER_TEMP}/packagemaze-exchange.XXXXXXXX")"
         trap 'rm -f "$exchange_file"' EXIT
         "$MAZE_BINARY" auth exchange-oidc --feed "$FEED" --purpose docker-build --setup-invocation-id "$SETUP_INVOCATION_ID" --format shell > "$exchange_file"
@@ -264,10 +321,26 @@ runs:
         PACKAGE_MAZE_TOKEN="${MAZE_TOKEN:-}"
         FEED_BASE_URL="${MAZE_FEED_BASE_URL:-}"
         FEED_PROTOCOL="${MAZE_ARTIFACT_PROTOCOL:-}"
-        printf '::add-mask::%s\n' "$PACKAGE_MAZE_TOKEN"
         unset MAZE_BUILD_NUMBER MAZE_BUILD_URL MAZE_TOKEN MAZE_TOKEN_EXPIRES_AT MAZE_FEED MAZE_FEED_BASE_URL MAZE_PURPOSE MAZE_ARTIFACT_PROTOCOL
 
+        if has_newline "$PACKAGE_MAZE_TOKEN" || [[ ! "$PACKAGE_MAZE_TOKEN" =~ ^[A-Za-z0-9._~:+=-]+$ ]]; then
+          printf 'PackageMaze token for docker-build is missing or contains invalid characters.\n' >&2
+          exit 1
+        fi
+        printf '::add-mask::%s\n' "$PACKAGE_MAZE_TOKEN"
+
+        if [ -n "$BUILD_NUMBER" ]; then
+          if has_newline "$BUILD_NUMBER" || [[ ! "$BUILD_NUMBER" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            printf 'Build number for docker-build contains invalid characters.\n' >&2
+            exit 1
+          fi
+        fi
+
         if [ -n "$BUILD_URL" ]; then
+          if has_newline "$BUILD_URL" || { [[ ! "$BUILD_URL" =~ $https_url_re ]] && [[ ! "$BUILD_URL" =~ $loopback_http_re ]]; }; then
+            printf 'Build URL for docker-build must be a single-line https:// URL.\n' >&2
+            exit 1
+          fi
           printf 'PackageMaze Build #%s: %s\n' "$BUILD_NUMBER" "$BUILD_URL"
         fi
 
@@ -276,19 +349,19 @@ runs:
           exit 1
         fi
 
-        if [[ "$FEED_BASE_URL" == *$'\n'* || "$FEED_BASE_URL" == *$'\r'* ]]; then
+        feed_url="${FEED_BASE_URL%/}"
+        if has_newline "$feed_url"; then
           printf 'Feed Base URL for docker-build contains an invalid newline.\n' >&2
           exit 1
         fi
-
-        feed_url="${FEED_BASE_URL%/}"
-        case "$feed_url" in
-          http://* | https://*) ;;
-          *)
-            printf 'Feed Base URL for docker-build must start with http:// or https://.\n' >&2
-            exit 1
-            ;;
-        esac
+        if [[ "$feed_url" =~ $https_url_re ]]; then
+          feed_scheme="https"
+        elif [[ "$feed_url" =~ $loopback_http_re ]]; then
+          feed_scheme="http"
+        else
+          printf 'Feed Base URL for docker-build must start with https:// (or http:// only for loopback hosts).\n' >&2
+          exit 1
+        fi
         auth_path="${feed_url#http://}"
         auth_path="${auth_path#https://}"
 
@@ -321,15 +394,15 @@ runs:
               printf '  trap packagemaze_docker_cleanup EXIT\n'
               printf '  PACKAGEMAZE_DOCKER_CLEANUP_REGISTERED=1\n'
               printf 'fi\n'
+              printf 'PACKAGEMAZE_NPM_TOKEN=%s\n' "$(shell_quote "$PACKAGE_MAZE_TOKEN")"
+              printf 'PACKAGEMAZE_NPM_FEED_URL=%s\n' "$(shell_quote "${feed_url}/")"
+              printf 'PACKAGEMAZE_NPM_AUTH_PATH=%s\n' "$(shell_quote "$auth_path")"
               printf 'PACKAGEMAZE_NPM_CONFIG_DIR="$(mktemp -d)"\n'
               printf 'PACKAGEMAZE_DOCKER_CONFIG_DIRS="${PACKAGEMAZE_DOCKER_CONFIG_DIRS:-}:$PACKAGEMAZE_NPM_CONFIG_DIR"\n'
-              printf 'cat > "$PACKAGEMAZE_NPM_CONFIG_DIR/npmrc" <<'\''PACKAGEMAZE_NPMRC'\''\n'
-              printf 'registry=%s/\n' "$feed_url"
-              printf 'replace-registry-host=always\n'
-              printf '//%s/:_authToken=%s\n' "$auth_path" "$PACKAGE_MAZE_TOKEN"
-              printf 'PACKAGEMAZE_NPMRC\n'
+              printf 'printf '\''registry=%%s\\nreplace-registry-host=always\\n//%%s/:_authToken=%%s\\n'\'' "$PACKAGEMAZE_NPM_FEED_URL" "$PACKAGEMAZE_NPM_AUTH_PATH" "$PACKAGEMAZE_NPM_TOKEN" > "$PACKAGEMAZE_NPM_CONFIG_DIR/npmrc"\n'
               printf 'export NPM_CONFIG_USERCONFIG="$PACKAGEMAZE_NPM_CONFIG_DIR/npmrc"\n'
-              printf 'export COREPACK_NPM_REGISTRY=%s\n' "$(shell_quote "${feed_url}/")"
+              printf 'export COREPACK_NPM_REGISTRY="$PACKAGEMAZE_NPM_FEED_URL"\n'
+              printf 'unset PACKAGEMAZE_NPM_TOKEN\n'
             } > "$secret_file"
             ;;
           pypi)
@@ -346,10 +419,6 @@ runs:
               printf 'Docker PyPI secret-id must not include a token segment; use a bundle id such as packagemaze_pypi or packagemaze_pypi_api.\n' >&2
               exit 1
             fi
-            case "$feed_url" in
-              http://*) feed_scheme="http" ;;
-              https://*) feed_scheme="https" ;;
-            esac
             secret_file="$(mktemp "${RUNNER_TEMP}/packagemaze-pypi.XXXXXXXX")"
             {
               printf 'packagemaze_docker_cleanup() {\n'
@@ -377,13 +446,19 @@ runs:
             } > "$secret_file"
             ;;
           *)
-            printf 'Unsupported or missing Artifact Protocol for docker-build: %s. Docker bundles need maze CLI v0.0.2+ and an npm or PyPI Feed.\n' "$FEED_PROTOCOL" >&2
+            printf 'Unsupported or missing Artifact Protocol for docker-build. Docker bundles need maze CLI v0.0.2+ and an npm or PyPI Feed.\n' >&2
             exit 1
             ;;
         esac
 
         chmod 0600 "$secret_file"
 
+        delim_hex="$(LC_ALL=C od -An -N16 -tx1 /dev/urandom | tr -d '[:space:]')"
+        if [[ ! "$delim_hex" =~ ^[0-9a-f]{32}$ ]]; then
+          printf 'Could not generate a GitHub output delimiter.\n' >&2
+          exit 1
+        fi
+        output_delim="PACKAGEMAZE_SECRET_FILES_${delim_hex}"
         {
           if [ -n "$BUILD_NUMBER" ]; then
             printf 'build_number=%s\n' "$BUILD_NUMBER"
@@ -391,9 +466,9 @@ runs:
           if [ -n "$BUILD_URL" ]; then
             printf 'build_url=%s\n' "$BUILD_URL"
           fi
-          printf 'secret_files<<PACKAGEMAZE_SECRET_FILES\n'
+          printf 'secret_files<<%s\n' "$output_delim"
           printf '%s=%s\n' "$secret_id" "$secret_file"
-          printf 'PACKAGEMAZE_SECRET_FILES\n'
+          printf '%s\n' "$output_delim"
           printf 'secret_args=--secret id=%s,src=%s\n' "$secret_id" "$(shell_quote "$secret_file")"
           printf 'secret_id=%s\n' "$secret_id"
           printf 'secret_path=%s\n' "$secret_file"
