@@ -257,7 +257,7 @@ runs:
         PACKAGE_MAZE_TOKEN: ${{ steps.exchange.outputs.token }}
       run: |
         set -euo pipefail
-        if [[ "$PACKAGE_MAZE_TOKEN" == *$'\n'* || "$PACKAGE_MAZE_TOKEN" == *$'\r'* || ! "$PACKAGE_MAZE_TOKEN" =~ ^[A-Za-z0-9._~:+=-]+$ ]]; then
+        if [[ "$PACKAGE_MAZE_TOKEN" == *$'\n'* || "$PACKAGE_MAZE_TOKEN" == *$'\r'* || ! "$PACKAGE_MAZE_TOKEN" =~ ^[A-Za-z0-9._~+=-]+$ ]]; then
           printf 'PackageMaze token returned by exchange contains invalid characters.\n' >&2
           exit 1
         fi
@@ -323,7 +323,7 @@ runs:
         FEED_PROTOCOL="${MAZE_ARTIFACT_PROTOCOL:-}"
         unset MAZE_BUILD_NUMBER MAZE_BUILD_URL MAZE_TOKEN MAZE_TOKEN_EXPIRES_AT MAZE_FEED MAZE_FEED_BASE_URL MAZE_PURPOSE MAZE_ARTIFACT_PROTOCOL
 
-        if has_newline "$PACKAGE_MAZE_TOKEN" || [[ ! "$PACKAGE_MAZE_TOKEN" =~ ^[A-Za-z0-9._~:+=-]+$ ]]; then
+        if has_newline "$PACKAGE_MAZE_TOKEN" || [[ ! "$PACKAGE_MAZE_TOKEN" =~ ^[A-Za-z0-9._~+=-]+$ ]]; then
           printf 'PackageMaze token for docker-build is missing or contains invalid characters.\n' >&2
           exit 1
         fi
@@ -390,14 +390,27 @@ runs:
               printf '  done\n'
               printf '  IFS="$PACKAGEMAZE_DOCKER_CLEANUP_IFS"\n'
               printf '}\n'
-              printf 'if [ "${PACKAGEMAZE_DOCKER_CLEANUP_REGISTERED:-}" != "1" ]; then\n'
-              printf '  trap packagemaze_docker_cleanup EXIT\n'
-              printf '  PACKAGEMAZE_DOCKER_CLEANUP_REGISTERED=1\n'
-              printf 'fi\n'
               printf 'PACKAGEMAZE_NPM_TOKEN=%s\n' "$(shell_quote "$PACKAGE_MAZE_TOKEN")"
               printf 'PACKAGEMAZE_NPM_FEED_URL=%s\n' "$(shell_quote "${feed_url}/")"
               printf 'PACKAGEMAZE_NPM_AUTH_PATH=%s\n' "$(shell_quote "$auth_path")"
               printf 'PACKAGEMAZE_NPM_CONFIG_DIR="$(mktemp -d)"\n'
+              printf 'PACKAGEMAZE_DOCKER_SCOPE="$$:${BASHPID:-}:${BASH_SUBSHELL:-0}:${ZSH_SUBSHELL:-0}"\n'
+              printf 'PACKAGEMAZE_DOCKER_TRAP_OK=0\n'
+              printf 'if [ "${PACKAGEMAZE_DOCKER_CLEANUP_SCOPE:-}" = "$PACKAGEMAZE_DOCKER_SCOPE" ]; then\n'
+              printf '  trap > "$PACKAGEMAZE_NPM_CONFIG_DIR/.packagemaze_traps"\n'
+              printf '  while IFS= read -r packagemaze_trap_line; do\n'
+              printf '    case "$packagemaze_trap_line" in\n'
+              printf '      *packagemaze_docker_cleanup*EXIT* | *packagemaze_docker_cleanup*0*) PACKAGEMAZE_DOCKER_TRAP_OK=1 ;;\n'
+              printf '    esac\n'
+              printf '  done < "$PACKAGEMAZE_NPM_CONFIG_DIR/.packagemaze_traps"\n'
+              printf '  rm -f "$PACKAGEMAZE_NPM_CONFIG_DIR/.packagemaze_traps"\n'
+              printf 'fi\n'
+              printf 'if [ "$PACKAGEMAZE_DOCKER_TRAP_OK" != "1" ]; then\n'
+              printf '  PACKAGEMAZE_DOCKER_CONFIG_DIRS=""\n'
+              printf '  PACKAGEMAZE_DOCKER_CLEANUP_SCOPE="$PACKAGEMAZE_DOCKER_SCOPE"\n'
+              printf '  trap packagemaze_docker_cleanup EXIT\n'
+              printf 'fi\n'
+              printf 'unset PACKAGEMAZE_DOCKER_SCOPE PACKAGEMAZE_DOCKER_TRAP_OK packagemaze_trap_line\n'
               printf 'PACKAGEMAZE_DOCKER_CONFIG_DIRS="${PACKAGEMAZE_DOCKER_CONFIG_DIRS:-}:$PACKAGEMAZE_NPM_CONFIG_DIR"\n'
               printf 'printf '\''registry=%%s\\nreplace-registry-host=always\\n//%%s/:_authToken=%%s\\n'\'' "$PACKAGEMAZE_NPM_FEED_URL" "$PACKAGEMAZE_NPM_AUTH_PATH" "$PACKAGEMAZE_NPM_TOKEN" > "$PACKAGEMAZE_NPM_CONFIG_DIR/npmrc"\n'
               printf 'export NPM_CONFIG_USERCONFIG="$PACKAGEMAZE_NPM_CONFIG_DIR/npmrc"\n'
@@ -429,12 +442,25 @@ runs:
               printf '  done\n'
               printf '  IFS="$PACKAGEMAZE_DOCKER_CLEANUP_IFS"\n'
               printf '}\n'
-              printf 'if [ "${PACKAGEMAZE_DOCKER_CLEANUP_REGISTERED:-}" != "1" ]; then\n'
-              printf '  trap packagemaze_docker_cleanup EXIT\n'
-              printf '  PACKAGEMAZE_DOCKER_CLEANUP_REGISTERED=1\n'
-              printf 'fi\n'
               printf 'PACKAGEMAZE_PYPI_TOKEN=%s\n' "$(shell_quote "$PACKAGE_MAZE_TOKEN")"
               printf 'PACKAGEMAZE_PIP_CONFIG_DIR="$(mktemp -d)"\n'
+              printf 'PACKAGEMAZE_DOCKER_SCOPE="$$:${BASHPID:-}:${BASH_SUBSHELL:-0}:${ZSH_SUBSHELL:-0}"\n'
+              printf 'PACKAGEMAZE_DOCKER_TRAP_OK=0\n'
+              printf 'if [ "${PACKAGEMAZE_DOCKER_CLEANUP_SCOPE:-}" = "$PACKAGEMAZE_DOCKER_SCOPE" ]; then\n'
+              printf '  trap > "$PACKAGEMAZE_PIP_CONFIG_DIR/.packagemaze_traps"\n'
+              printf '  while IFS= read -r packagemaze_trap_line; do\n'
+              printf '    case "$packagemaze_trap_line" in\n'
+              printf '      *packagemaze_docker_cleanup*EXIT* | *packagemaze_docker_cleanup*0*) PACKAGEMAZE_DOCKER_TRAP_OK=1 ;;\n'
+              printf '    esac\n'
+              printf '  done < "$PACKAGEMAZE_PIP_CONFIG_DIR/.packagemaze_traps"\n'
+              printf '  rm -f "$PACKAGEMAZE_PIP_CONFIG_DIR/.packagemaze_traps"\n'
+              printf 'fi\n'
+              printf 'if [ "$PACKAGEMAZE_DOCKER_TRAP_OK" != "1" ]; then\n'
+              printf '  PACKAGEMAZE_DOCKER_CONFIG_DIRS=""\n'
+              printf '  PACKAGEMAZE_DOCKER_CLEANUP_SCOPE="$PACKAGEMAZE_DOCKER_SCOPE"\n'
+              printf '  trap packagemaze_docker_cleanup EXIT\n'
+              printf 'fi\n'
+              printf 'unset PACKAGEMAZE_DOCKER_SCOPE PACKAGEMAZE_DOCKER_TRAP_OK packagemaze_trap_line\n'
               printf 'PACKAGEMAZE_DOCKER_CONFIG_DIRS="${PACKAGEMAZE_DOCKER_CONFIG_DIRS:-}:$PACKAGEMAZE_PIP_CONFIG_DIR"\n'
               printf 'PACKAGEMAZE_PYPI_INDEX_SCHEME=%s\n' "$(shell_quote "$feed_scheme")"
               printf 'PACKAGEMAZE_PYPI_AUTH_PATH=%s\n' "$(shell_quote "$auth_path")"

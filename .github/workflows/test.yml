@@ -662,6 +662,8 @@ jobs:
           RUN --mount=type=secret,id=packagemaze_npm \
               --mount=type=secret,id=packagemaze_pypi \
               . /run/secrets/packagemaze_npm && \
+              ( . /run/secrets/packagemaze_pypi && test -f "$PIP_CONFIG_FILE" && grep -q "fake-pypi-docker-token" "$PIP_CONFIG_FILE" ) && \
+              test -f "$NPM_CONFIG_USERCONFIG" && \
               . /run/secrets/packagemaze_pypi && \
               test -f "$NPM_CONFIG_USERCONFIG" && \
               test -f "$PIP_CONFIG_FILE" && \
