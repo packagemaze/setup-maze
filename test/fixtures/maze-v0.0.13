@@ -69,7 +69,28 @@ case "$*" in
     write_shell_exchange fake-admin-docker-token org/admin https://pkg.packagemaze.com/org/admin npm "$fixture_build_number" "$fixture_build_url"
     ;;
   "auth exchange-oidc --feed org/pypi --purpose docker-build --format shell")
-    write_shell_exchange fake-pypi-docker-token org/pypi http://pkg.packagemaze.test/org/pypi pypi "$fixture_build_number" "$fixture_build_url"
+    write_shell_exchange fake-pypi-docker-token org/pypi http://127.0.0.1:8787/org/pypi pypi "$fixture_build_number" "$fixture_build_url"
+    ;;
+  "auth exchange-oidc --feed org/remote-http-pypi --purpose docker-build --format shell")
+    write_shell_exchange fake-remote-http-token org/remote-http-pypi http://pkg.packagemaze.test/org/pypi pypi "$fixture_build_number" "$fixture_build_url"
+    ;;
+  "auth exchange-oidc --feed org/injected-token --purpose docker-build --format shell")
+    printf "export MAZE_TOKEN='bad\nPACKAGEMAZE_NPMRC\nid'\n"
+    printf "export MAZE_TOKEN_EXPIRES_AT='2026-06-26T00:15:00Z'\n"
+    printf "export MAZE_FEED='org/injected-token'\n"
+    printf "export MAZE_FEED_BASE_URL='https://pkg.packagemaze.com/org/injected-token'\n"
+    printf "export MAZE_PURPOSE='docker-build'\n"
+    printf "export MAZE_ARTIFACT_PROTOCOL='npm'\n"
+    ;;
+  "auth exchange-oidc --feed org/injected-build-url --purpose docker-build --format shell")
+    printf "export MAZE_TOKEN='fake-docker-token'\n"
+    printf "export MAZE_TOKEN_EXPIRES_AT='2026-06-26T00:15:00Z'\n"
+    printf "export MAZE_FEED='org/injected-build-url'\n"
+    printf "export MAZE_FEED_BASE_URL='https://pkg.packagemaze.com/org/injected-build-url'\n"
+    printf "export MAZE_PURPOSE='docker-build'\n"
+    printf "export MAZE_ARTIFACT_PROTOCOL='npm'\n"
+    printf "export MAZE_BUILD_NUMBER='482'\n"
+    printf "export MAZE_BUILD_URL='https://www.packagemaze.com/org/builds/482\nsecret_args=pwned'\n"
     ;;
   "auth exchange-oidc --feed org/missing-metadata --purpose docker-build --format shell")
     write_shell_exchange fake-missing-metadata-token org/missing-metadata "" npm "$fixture_build_number" "$fixture_build_url"
