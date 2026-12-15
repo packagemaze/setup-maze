@@ -62,6 +62,11 @@ case "$*" in
     printf 'feed_base_url=https://pkg.packagemaze.com/org/feed\n' >> "$GITHUB_OUTPUT"
     write_github_build_reference
     ;;
+  "auth exchange-oidc --feed org/npm --feed org/pypi --purpose install --format github-output")
+    printf '::add-mask::fake-multi-feed-token\n'
+    printf 'token=fake-multi-feed-token\n' >> "$GITHUB_OUTPUT"
+    write_github_build_reference
+    ;;
   "auth exchange-oidc --feed org/feed --purpose docker-build --format shell")
     write_shell_exchange fake-docker-token org/feed https://pkg.packagemaze.com/org/feed npm "$fixture_build_number" "$fixture_build_url"
     ;;
