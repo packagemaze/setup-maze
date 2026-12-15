@@ -196,6 +196,39 @@ steps:
       PIP_INDEX_URL: https://__token__:${{ steps.maze.outputs.token }}@pkg.packagemaze.com/<organization>/<feed>/simple/
 ```
 
+If a single job needs multiple Feeds of one Organization for `install` or `test`,
+pass `feeds` (newline- or comma-separated, up to 20 Feeds) to obtain one Token
+that covers all of them:
+
+```yaml
+permissions:
+  contents: read
+  id-token: write
+
+steps:
+  - id: maze
+    uses: packagemaze/setup-maze@v0.0.8
+    with:
+      feeds: |
+        <organization>/npm
+        <organization>/pypi
+      purpose: install
+```
+
+In PackageMaze, non-publish GitHub Actions CI access rules (`install`, `test`,
+and `docker-build`) can set repository to `*` so every repository in your linked
+GitHub organization that is shared with the PackageMaze GitHub App works
+automatically without adding a rule per repository; unshared and outside-org
+repositories are still refused, and publish rules stay pinned to a specific
+repository.
+
+If your GitHub organization policy restricts third-party Actions, download the
+pinned `maze` binary directly from
+[`packagemaze/maze-cli` Releases](https://github.com/packagemaze/maze-cli/releases),
+verify its SHA-256 against [`maze-checksums.txt`](maze-checksums.txt), and run
+`maze auth exchange-oidc` (or `maze auth exec --feed <org>/<feed> --purpose install -- <command>`)
+directly in your job step.
+
 Outside `purpose: docker-build`, setup-maze does not configure package clients.
 Keep `.npmrc`, npm/pnpm/yarn/bun settings, pip/uv/Poetry index settings, and
 any workflow environment for package clients in your project workflow or
@@ -210,24 +243,25 @@ repository configuration.
 | `repository`       | `packagemaze/maze-cli`    | GitHub repository that publishes maze CLI release assets.                                                                                                                                            |
 | `install-dir`      | runner temp directory     | Directory where the maze binary is installed.                                                                                                                                                        |
 | `release-base-url` | release URL for `version` | Override release asset base URL for tests and mirrors.                                                                                                                                               |
-| `feed`             | unset                     | PackageMaze Feed in `org/feed` form. When omitted, setup-maze only installs `maze`.                                                                                                                  |
+| `feed`             | unset                     | PackageMaze Feed in `org/feed` form. When omitted (and `feeds` is omitted), setup-maze only installs `maze`.                                                                                         |
+| `feeds`            | unset                     | Multiple PackageMaze Feeds in `org/feed` form (newline- or comma-separated, up to 20) for one non-publish, non-docker-build Token. Cannot be combined with `feed`.                                   |
 | `purpose`          | `install`                 | Token purpose passed to `maze auth exchange-oidc`.                                                                                                                                                   |
 | `package`          | unset                     | No longer needed: a publish token is for its Feed. A name given here is passed on and ignored.                                                                                                       |
 | `secret-id`        | protocol default          | Optional Docker BuildKit bundle id for `purpose: docker-build`. Use a lowercase protocol-matched id only when one Docker build needs multiple same-protocol Feeds; do not include a `token` segment. |
 
 ## Outputs
 
-| Name            | Description                                                                                                                     |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `binary`        | Installed maze binary path.                                                                                                     |
-| `path`          | Directory added to `PATH`.                                                                                                      |
-| `token`         | PackageMaze token for non-Docker package-client steps when `feed` is set. The CLI writes the GitHub output and masks the token. |
-| `build_number`  | Organization-scoped PackageMaze Build number returned by token exchange when supported.                                        |
-| `build_url`     | Canonical PackageMaze Build report URL returned by token exchange when supported.                                              |
-| `secret_files`  | `docker/build-push-action` `secret-files` value for `purpose: docker-build`.                                                    |
-| `secret_args`   | `docker buildx build --secret` arguments for `purpose: docker-build`.                                                           |
-| `secret_id`     | BuildKit secret id to mount in Dockerfile for `purpose: docker-build`.                                                          |
-| `secret_path`   | Runner-temp secret bundle path for cleanup after the Docker build.                                                              |
+| Name            | Description                                                                                                                               |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `binary`        | Installed maze binary path.                                                                                                               |
+| `path`          | Directory added to `PATH`.                                                                                                                |
+| `token`         | PackageMaze token for non-Docker package-client steps when `feed` or `feeds` is set. The CLI writes the GitHub output and masks the token. |
+| `build_number`  | Organization-scoped PackageMaze Build number returned by token exchange when supported.                                                   |
+| `build_url`     | Canonical PackageMaze Build report URL returned by token exchange when supported.                                                         |
+| `secret_files`  | `docker/build-push-action` `secret-files` value for `purpose: docker-build`.                                                              |
+| `secret_args`   | `docker buildx build --secret` arguments for `purpose: docker-build`.                                                                     |
+| `secret_id`     | BuildKit secret id to mount in Dockerfile for `purpose: docker-build`.                                                                    |
+| `secret_path`   | Runner-temp secret bundle path for cleanup after the Docker build.                                                                        |
 
 Use `secret_args` directly in the `run:` command, for example
 `docker buildx build ${{ steps.maze-docker.outputs.secret_args }} .`. Do not

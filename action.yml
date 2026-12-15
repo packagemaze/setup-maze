@@ -18,7 +18,10 @@ inputs:
     description: Override release asset base URL for tests and mirrors.
     required: false
   feed:
-    description: PackageMaze Feed in org/feed form. When omitted, setup-maze only installs maze.
+    description: PackageMaze Feed in org/feed form. When omitted (and feeds is omitted), setup-maze only installs maze.
+    required: false
+  feeds:
+    description: Multiple PackageMaze Feeds in org/feed form separated by newlines or commas (up to 20) to request one Token covering several Feeds of one Organization. Cannot be combined with feed, purpose publish, or purpose docker-build.
     required: false
   purpose:
     description: PackageMaze token purpose.
@@ -39,7 +42,7 @@ outputs:
     description: Directory added to PATH.
     value: ${{ steps.install.outputs.path }}
   token:
-    description: PackageMaze token for non-Docker package-client steps when feed is set.
+    description: PackageMaze token for non-Docker package-client steps when feed or feeds is set.
     value: ${{ steps.token-output.outputs.token }}
   build_number:
     description: Organization-scoped PackageMaze Build number returned by token exchange when supported.
@@ -183,18 +186,34 @@ runs:
         printf 'path=%s\n' "$install_dir" >> "$GITHUB_OUTPUT"
 
     - id: validate-token-inputs
-      if: ${{ inputs.feed != '' || inputs.package != '' || inputs.secret-id != '' || inputs.purpose == 'docker-build' || inputs.purpose == 'publish' }}
+      if: ${{ inputs.feed != '' || inputs.feeds != '' || inputs.package != '' || inputs.secret-id != '' || inputs.purpose == 'docker-build' || inputs.purpose == 'publish' }}
       shell: bash
       env:
         FEED: ${{ inputs.feed }}
+        FEEDS: ${{ inputs.feeds }}
         PACKAGE_NAME: ${{ inputs.package }}
         PURPOSE: ${{ inputs.purpose }}
         SECRET_ID: ${{ inputs.secret-id }}
       run: |
         set -euo pipefail
 
+        if [ -n "$FEED" ] && [ -n "$FEEDS" ]; then
+          printf 'Specify either feed or feeds, not both.\n' >&2
+          exit 1
+        fi
+
+        if [ "$PURPOSE" = "docker-build" ] && [ -n "$FEEDS" ]; then
+          printf 'The docker-build purpose requires one setup-maze step per Feed; pass feed rather than feeds.\n' >&2
+          exit 1
+        fi
+
         if [ "$PURPOSE" = "docker-build" ] && [ -z "$FEED" ]; then
           printf 'The docker-build purpose requires feed so setup-maze can request a Docker build token.\n' >&2
+          exit 1
+        fi
+
+        if [ "$PURPOSE" = "publish" ] && [ -n "$FEEDS" ]; then
+          printf 'The publish purpose accepts a single feed, not feeds.\n' >&2
           exit 1
         fi
 
@@ -218,8 +237,32 @@ runs:
           exit 1
         fi
 
+        if [ -n "$FEEDS" ]; then
+          feed_count=0
+          feed_re='^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$'
+          while IFS= read -r raw_item; do
+            item="$(printf '%s' "$raw_item" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            if [ -z "$item" ]; then
+              continue
+            fi
+            if [[ ! "$item" =~ $feed_re ]]; then
+              printf 'Each entry in feeds must be in org/feed form: %s\n' "$item" >&2
+              exit 1
+            fi
+            feed_count=$((feed_count + 1))
+          done < <(printf '%s\n' "$FEEDS" | tr ',\r' '\n\n')
+          if [ "$feed_count" -eq 0 ]; then
+            printf 'feeds must name at least one PackageMaze Feed in org/feed form.\n' >&2
+            exit 1
+          fi
+          if [ "$feed_count" -gt 20 ]; then
+            printf 'feeds accepts at most 20 PackageMaze Feeds per token exchange.\n' >&2
+            exit 1
+          fi
+        fi
+
     - id: setup-context
-      if: ${{ inputs.feed != '' }}
+      if: ${{ inputs.feed != '' || inputs.feeds != '' }}
       shell: bash
       run: |
         set -euo pipefail
@@ -232,10 +275,11 @@ runs:
         printf 'setup_invocation_id=setup-maze_%s\n' "$random_hex" >> "$GITHUB_OUTPUT"
 
     - id: exchange
-      if: ${{ inputs.feed != '' && inputs.purpose != 'docker-build' }}
+      if: ${{ (inputs.feed != '' || inputs.feeds != '') && inputs.purpose != 'docker-build' }}
       shell: bash
       env:
         FEED: ${{ inputs.feed }}
+        FEEDS: ${{ inputs.feeds }}
         MAZE_BINARY: ${{ steps.install.outputs.binary }}
         PACKAGE_NAME: ${{ inputs.package }}
         PURPOSE: ${{ inputs.purpose }}
@@ -243,7 +287,18 @@ runs:
       run: |
         set -euo pipefail
 
-        args=(auth exchange-oidc --feed "$FEED" --purpose "$PURPOSE" --setup-invocation-id "$SETUP_INVOCATION_ID" --format github-output)
+        args=(auth exchange-oidc)
+        if [ -n "$FEED" ]; then
+          args+=(--feed "$FEED")
+        else
+          while IFS= read -r raw_item; do
+            item="$(printf '%s' "$raw_item" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            if [ -n "$item" ]; then
+              args+=(--feed "$item")
+            fi
+          done < <(printf '%s\n' "$FEEDS" | tr ',\r' '\n\n')
+        fi
+        args+=(--purpose "$PURPOSE" --setup-invocation-id "$SETUP_INVOCATION_ID" --format github-output)
         if [ "$PURPOSE" = "publish" ] && [ -n "$PACKAGE_NAME" ]; then
           args+=(--package "$PACKAGE_NAME")
         fi
@@ -251,7 +306,7 @@ runs:
         "$MAZE_BINARY" "${args[@]}"
 
     - id: token-output
-      if: ${{ inputs.feed != '' && inputs.purpose != 'docker-build' }}
+      if: ${{ (inputs.feed != '' || inputs.feeds != '') && inputs.purpose != 'docker-build' }}
       shell: bash
       env:
         PACKAGE_MAZE_TOKEN: ${{ steps.exchange.outputs.token }}
@@ -264,7 +319,7 @@ runs:
         printf 'token=%s\n' "$PACKAGE_MAZE_TOKEN" >> "$GITHUB_OUTPUT"
 
     - name: Show PackageMaze Build
-      if: ${{ inputs.feed != '' && inputs.purpose != 'docker-build' && steps.exchange.outputs.build_number != '' }}
+      if: ${{ (inputs.feed != '' || inputs.feeds != '') && inputs.purpose != 'docker-build' && steps.exchange.outputs.build_number != '' }}
       shell: bash
       env:
         BUILD_NUMBER: ${{ steps.exchange.outputs.build_number }}
