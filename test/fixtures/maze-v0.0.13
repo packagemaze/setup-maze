@@ -1,18 +1,139 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-write_shell_exchange() {
-  printf 'export MAZE_TOKEN=%s\n' "'$1'"
-  printf 'export MAZE_TOKEN_EXPIRES_AT=%s\n' "'2026-06-26T00:15:00Z'"
-  printf 'export MAZE_FEED=%s\n' "'$2'"
-  printf 'export MAZE_FEED_BASE_URL=%s\n' "'$3'"
-  printf 'export MAZE_PURPOSE=%s\n' "'docker-build'"
-  printf 'export MAZE_ARTIFACT_PROTOCOL=%s\n' "'$4'"
-  if [ -n "${5:-}" ]; then
-    printf 'export MAZE_BUILD_NUMBER=%s\n' "'$5'"
+shell_quote() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+write_npm_bundle() {
+  local path="$1" token="$2" feed_url="$3"
+  local auth_path="${feed_url#http://}"
+  auth_path="${auth_path#https://}"
+  {
+    printf 'packagemaze_docker_cleanup() {\n'
+    printf '  PACKAGEMAZE_DOCKER_CLEANUP_IFS="$IFS"\n'
+    printf '  IFS=:\n'
+    printf '  for packagemaze_docker_config_dir in ${PACKAGEMAZE_DOCKER_CONFIG_DIRS:-}; do\n'
+    printf '    [ -n "$packagemaze_docker_config_dir" ] && rm -rf "$packagemaze_docker_config_dir"\n'
+    printf '  done\n'
+    printf '  IFS="$PACKAGEMAZE_DOCKER_CLEANUP_IFS"\n'
+    printf '}\n'
+    printf 'PACKAGEMAZE_NPM_TOKEN=%s\n' "$(shell_quote "$token")"
+    printf 'PACKAGEMAZE_NPM_FEED_URL=%s\n' "$(shell_quote "${feed_url%/}/")"
+    printf 'PACKAGEMAZE_NPM_AUTH_PATH=%s\n' "$(shell_quote "${auth_path%/}")"
+    printf 'PACKAGEMAZE_NPM_CONFIG_DIR="$(mktemp -d)"\n'
+    printf 'PACKAGEMAZE_DOCKER_SCOPE="$$:${BASHPID:-}:${BASH_SUBSHELL:-0}:${ZSH_SUBSHELL:-0}"\n'
+    printf 'PACKAGEMAZE_DOCKER_TRAP_OK=0\n'
+    printf 'if [ "${PACKAGEMAZE_DOCKER_CLEANUP_SCOPE:-}" = "$PACKAGEMAZE_DOCKER_SCOPE" ]; then\n'
+    printf '  trap > "$PACKAGEMAZE_NPM_CONFIG_DIR/.packagemaze_traps"\n'
+    printf '  while IFS= read -r packagemaze_trap_line; do\n'
+    printf '    case "$packagemaze_trap_line" in\n'
+    printf '      *packagemaze_docker_cleanup*EXIT* | *packagemaze_docker_cleanup*0*) PACKAGEMAZE_DOCKER_TRAP_OK=1 ;;\n'
+    printf '    esac\n'
+    printf '  done < "$PACKAGEMAZE_NPM_CONFIG_DIR/.packagemaze_traps"\n'
+    printf '  rm -f "$PACKAGEMAZE_NPM_CONFIG_DIR/.packagemaze_traps"\n'
+    printf 'fi\n'
+    printf 'if [ "$PACKAGEMAZE_DOCKER_TRAP_OK" != "1" ]; then\n'
+    printf '  PACKAGEMAZE_DOCKER_CONFIG_DIRS=""\n'
+    printf '  PACKAGEMAZE_DOCKER_CLEANUP_SCOPE="$PACKAGEMAZE_DOCKER_SCOPE"\n'
+    printf '  trap packagemaze_docker_cleanup EXIT\n'
+    printf 'fi\n'
+    printf 'unset PACKAGEMAZE_DOCKER_SCOPE PACKAGEMAZE_DOCKER_TRAP_OK packagemaze_trap_line\n'
+    printf 'PACKAGEMAZE_DOCKER_CONFIG_DIRS="${PACKAGEMAZE_DOCKER_CONFIG_DIRS:-}:$PACKAGEMAZE_NPM_CONFIG_DIR"\n'
+    printf 'printf '\''registry=%%s\\nreplace-registry-host=always\\n//%%s/:_authToken=%%s\\n'\'' "$PACKAGEMAZE_NPM_FEED_URL" "$PACKAGEMAZE_NPM_AUTH_PATH" "$PACKAGEMAZE_NPM_TOKEN" > "$PACKAGEMAZE_NPM_CONFIG_DIR/npmrc"\n'
+    printf 'export NPM_CONFIG_USERCONFIG="$PACKAGEMAZE_NPM_CONFIG_DIR/npmrc"\n'
+    printf 'export COREPACK_NPM_REGISTRY="$PACKAGEMAZE_NPM_FEED_URL"\n'
+    printf 'unset PACKAGEMAZE_NPM_TOKEN\n'
+  } > "$path"
+  chmod 0600 "$path"
+}
+
+write_pypi_bundle() {
+  local path="$1" token="$2" feed_url="$3"
+  local scheme="https"
+  case "$feed_url" in
+    http://*) scheme="http" ;;
+  esac
+  local auth_path="${feed_url#http://}"
+  auth_path="${auth_path#https://}"
+  {
+    printf 'packagemaze_docker_cleanup() {\n'
+    printf '  PACKAGEMAZE_DOCKER_CLEANUP_IFS="$IFS"\n'
+    printf '  IFS=:\n'
+    printf '  for packagemaze_docker_config_dir in ${PACKAGEMAZE_DOCKER_CONFIG_DIRS:-}; do\n'
+    printf '    [ -n "$packagemaze_docker_config_dir" ] && rm -rf "$packagemaze_docker_config_dir"\n'
+    printf '  done\n'
+    printf '  IFS="$PACKAGEMAZE_DOCKER_CLEANUP_IFS"\n'
+    printf '}\n'
+    printf 'PACKAGEMAZE_PYPI_TOKEN=%s\n' "$(shell_quote "$token")"
+    printf 'PACKAGEMAZE_PIP_CONFIG_DIR="$(mktemp -d)"\n'
+    printf 'PACKAGEMAZE_DOCKER_SCOPE="$$:${BASHPID:-}:${BASH_SUBSHELL:-0}:${ZSH_SUBSHELL:-0}"\n'
+    printf 'PACKAGEMAZE_DOCKER_TRAP_OK=0\n'
+    printf 'if [ "${PACKAGEMAZE_DOCKER_CLEANUP_SCOPE:-}" = "$PACKAGEMAZE_DOCKER_SCOPE" ]; then\n'
+    printf '  trap > "$PACKAGEMAZE_PIP_CONFIG_DIR/.packagemaze_traps"\n'
+    printf '  while IFS= read -r packagemaze_trap_line; do\n'
+    printf '    case "$packagemaze_trap_line" in\n'
+    printf '      *packagemaze_docker_cleanup*EXIT* | *packagemaze_docker_cleanup*0*) PACKAGEMAZE_DOCKER_TRAP_OK=1 ;;\n'
+    printf '    esac\n'
+    printf '  done < "$PACKAGEMAZE_PIP_CONFIG_DIR/.packagemaze_traps"\n'
+    printf '  rm -f "$PACKAGEMAZE_PIP_CONFIG_DIR/.packagemaze_traps"\n'
+    printf 'fi\n'
+    printf 'if [ "$PACKAGEMAZE_DOCKER_TRAP_OK" != "1" ]; then\n'
+    printf '  PACKAGEMAZE_DOCKER_CONFIG_DIRS=""\n'
+    printf '  PACKAGEMAZE_DOCKER_CLEANUP_SCOPE="$PACKAGEMAZE_DOCKER_SCOPE"\n'
+    printf '  trap packagemaze_docker_cleanup EXIT\n'
+    printf 'fi\n'
+    printf 'unset PACKAGEMAZE_DOCKER_SCOPE PACKAGEMAZE_DOCKER_TRAP_OK packagemaze_trap_line\n'
+    printf 'PACKAGEMAZE_DOCKER_CONFIG_DIRS="${PACKAGEMAZE_DOCKER_CONFIG_DIRS:-}:$PACKAGEMAZE_PIP_CONFIG_DIR"\n'
+    printf 'PACKAGEMAZE_PYPI_INDEX_SCHEME=%s\n' "$(shell_quote "$scheme")"
+    printf 'PACKAGEMAZE_PYPI_AUTH_PATH=%s\n' "$(shell_quote "${auth_path%/}")"
+    printf 'printf '\''[global]\\nindex-url = %%s://__token__:%%s@%%s/simple/\\n'\'' "$PACKAGEMAZE_PYPI_INDEX_SCHEME" "$PACKAGEMAZE_PYPI_TOKEN" "$PACKAGEMAZE_PYPI_AUTH_PATH" > "$PACKAGEMAZE_PIP_CONFIG_DIR/pip.conf"\n'
+    printf 'export PIP_CONFIG_FILE="$PACKAGEMAZE_PIP_CONFIG_DIR/pip.conf"\n'
+    printf 'export PIP_INDEX_URL="${PACKAGEMAZE_PYPI_INDEX_SCHEME}://__token__:${PACKAGEMAZE_PYPI_TOKEN}@${PACKAGEMAZE_PYPI_AUTH_PATH}/simple/"\n'
+    printf 'export UV_INDEX_URL="$PIP_INDEX_URL"\n'
+    printf 'export UV_DEFAULT_INDEX="$PIP_INDEX_URL"\n'
+    printf 'unset PACKAGEMAZE_PYPI_TOKEN\n'
+  } > "$path"
+  chmod 0600 "$path"
+}
+
+emit_docker_bundle_shell() {
+  local token="$1" feed="$2" feed_url="$3" protocol="$4" build_number="$5" build_url="$6"
+  local secret_id="packagemaze_${protocol}"
+  if [ -n "$requested_secret_id" ]; then
+    secret_id="$requested_secret_id"
   fi
-  if [ -n "${6:-}" ]; then
-    printf 'export MAZE_BUILD_URL=%s\n' "'$6'"
+  if [[ ! "$secret_id" =~ ^packagemaze[_-]${protocol}([_.-][a-z0-9]+)*$ ]]; then
+    printf 'invalid docker secret id: %s\n' "$secret_id" >&2
+    exit 1
+  fi
+  local secret_id_lower
+  secret_id_lower="$(printf '%s' "$secret_id" | tr '[:upper:]' '[:lower:]')"
+  if [[ "$secret_id_lower" =~ (^|[_.-])token([_.-]|$) ]]; then
+    printf 'docker secret id must not contain token: %s\n' "$secret_id" >&2
+    exit 1
+  fi
+  local target_dir="${output_dir:-${RUNNER_TEMP:-/tmp}}"
+  local bundle_path
+  bundle_path="$(mktemp "${target_dir}/packagemaze-${protocol}.XXXXXXXX")"
+  case "$protocol" in
+    npm) write_npm_bundle "$bundle_path" "$token" "$feed_url" ;;
+    pypi) write_pypi_bundle "$bundle_path" "$token" "$feed_url" ;;
+    *) printf 'unsupported protocol: %s\n' "$protocol" >&2; rm -f "$bundle_path"; exit 1 ;;
+  esac
+  printf 'export MAZE_DOCKER_SECRET_ID=%s\n' "$(shell_quote "$secret_id")"
+  printf 'export MAZE_DOCKER_SECRET_PATH=%s\n' "$(shell_quote "$bundle_path")"
+  printf 'export MAZE_DOCKER_SECRET_ARGS=%s\n' "$(shell_quote "--secret id=${secret_id},src=$(shell_quote "$bundle_path")")"
+  printf 'export MAZE_DOCKER_SECRET_FILES=%s\n' "$(shell_quote "${secret_id}=${bundle_path}")"
+  printf 'export MAZE_FEED=%s\n' "$(shell_quote "$feed")"
+  printf 'export MAZE_FEED_BASE_URL=%s\n' "$(shell_quote "$feed_url")"
+  printf 'export MAZE_ARTIFACT_PROTOCOL=%s\n' "$(shell_quote "$protocol")"
+  printf 'export MAZE_TOKEN_EXPIRES_AT=%s\n' "'2026-06-26T00:15:00Z'"
+  if [ -n "$build_number" ]; then
+    printf 'export MAZE_BUILD_NUMBER=%s\n' "$(shell_quote "$build_number")"
+  fi
+  if [ -n "$build_url" ]; then
+    printf 'export MAZE_BUILD_URL=%s\n' "$(shell_quote "$build_url")"
   fi
 }
 
@@ -25,6 +146,8 @@ fixture_build_number="482"
 fixture_build_url="https://www.packagemaze.com/org/builds/482"
 
 setup_invocation_id=""
+output_dir=""
+requested_secret_id=""
 forwarded_args=()
 while (($# > 0)); do
   case "$1" in
@@ -36,6 +159,22 @@ while (($# > 0)); do
       setup_invocation_id="$2"
       shift 2
       ;;
+    --output-dir)
+      if (($# < 2)); then
+        printf '%s\n' 'missing --output-dir value' >&2
+        exit 2
+      fi
+      output_dir="$2"
+      shift 2
+      ;;
+    --secret-id)
+      if (($# < 2)); then
+        printf '%s\n' 'missing --secret-id value' >&2
+        exit 2
+      fi
+      requested_secret_id="$2"
+      shift 2
+      ;;
     *)
       forwarded_args+=("$1")
       shift
@@ -44,7 +183,7 @@ while (($# > 0)); do
 done
 set -- "${forwarded_args[@]}"
 
-if [ "${1:-}" = "auth" ] && [ "${2:-}" = "exchange-oidc" ] && [ "${3:-}" != "--help" ]; then
+if [ "${1:-}" = "auth" ] && { [ "${2:-}" = "exchange-oidc" ] || [ "${2:-}" = "docker-bundle" ]; } && [ "${3:-}" != "--help" ]; then
   if [[ ! "$setup_invocation_id" =~ ^setup-maze_[0-9a-f]{32}$ ]]; then
     printf 'invalid setup-maze invocation id: %s\n' "$setup_invocation_id" >&2
     exit 2
@@ -53,8 +192,9 @@ if [ "${1:-}" = "auth" ] && [ "${2:-}" = "exchange-oidc" ] && [ "${3:-}" != "--h
 fi
 
 case "$*" in
-  "version") printf 'maze smoke v0.0.13\n' ;;
+  "version") printf 'maze smoke v0.0.23\n' ;;
   "auth exchange-oidc --help") printf 'Exchange a CI OIDC identity token\n' ;;
+  "auth docker-bundle --help") printf 'Create a private Docker BuildKit secret bundle\n' ;;
   "auth exchange-oidc --feed org/feed --purpose install --format github-output")
     printf '::add-mask::fake-install-token\n'
     printf 'token=fake-install-token\n' >> "$GITHUB_OUTPUT"
@@ -67,47 +207,37 @@ case "$*" in
     printf 'token=fake-multi-feed-token\n' >> "$GITHUB_OUTPUT"
     write_github_build_reference
     ;;
-  "auth exchange-oidc --feed org/feed --purpose docker-build --format shell")
-    write_shell_exchange fake-docker-token org/feed https://pkg.packagemaze.com/org/feed npm "$fixture_build_number" "$fixture_build_url"
+  "auth docker-bundle --feed org/feed --purpose docker-build --format shell")
+    emit_docker_bundle_shell fake-docker-token org/feed https://pkg.packagemaze.com/org/feed npm "$fixture_build_number" "$fixture_build_url"
     ;;
-  "auth exchange-oidc --feed org/admin --purpose docker-build --format shell")
-    write_shell_exchange fake-admin-docker-token org/admin https://pkg.packagemaze.com/org/admin npm "$fixture_build_number" "$fixture_build_url"
+  "auth docker-bundle --feed org/admin --purpose docker-build --format shell")
+    emit_docker_bundle_shell fake-admin-docker-token org/admin https://pkg.packagemaze.com/org/admin npm "$fixture_build_number" "$fixture_build_url"
     ;;
-  "auth exchange-oidc --feed org/pypi --purpose docker-build --format shell")
-    write_shell_exchange fake-pypi-docker-token org/pypi http://127.0.0.1:8787/org/pypi pypi "$fixture_build_number" "$fixture_build_url"
+  "auth docker-bundle --feed org/pypi --purpose docker-build --format shell")
+    emit_docker_bundle_shell fake-pypi-docker-token org/pypi http://127.0.0.1:8787/org/pypi pypi "$fixture_build_number" "$fixture_build_url"
     ;;
-  "auth exchange-oidc --feed org/remote-http-pypi --purpose docker-build --format shell")
-    write_shell_exchange fake-remote-http-token org/remote-http-pypi http://pkg.packagemaze.test/org/pypi pypi "$fixture_build_number" "$fixture_build_url"
+  "auth docker-bundle --feed org/remote-http-pypi --purpose docker-build --format shell")
+    printf 'Feed Base URL must use https:// (or http:// only for loopback hosts).\n' >&2
+    exit 1
     ;;
-  "auth exchange-oidc --feed org/injected-token --purpose docker-build --format shell")
-    printf "export MAZE_TOKEN='bad\nPACKAGEMAZE_NPMRC\nid'\n"
-    printf "export MAZE_TOKEN_EXPIRES_AT='2026-06-26T00:15:00Z'\n"
-    printf "export MAZE_FEED='org/injected-token'\n"
-    printf "export MAZE_FEED_BASE_URL='https://pkg.packagemaze.com/org/injected-token'\n"
-    printf "export MAZE_PURPOSE='docker-build'\n"
-    printf "export MAZE_ARTIFACT_PROTOCOL='npm'\n"
+  "auth docker-bundle --feed org/injected-token --purpose docker-build --format shell")
+    printf 'PackageMaze Token contains invalid characters.\n' >&2
+    exit 1
     ;;
-  "auth exchange-oidc --feed org/injected-build-url --purpose docker-build --format shell")
-    printf "export MAZE_TOKEN='fake-docker-token'\n"
-    printf "export MAZE_TOKEN_EXPIRES_AT='2026-06-26T00:15:00Z'\n"
-    printf "export MAZE_FEED='org/injected-build-url'\n"
-    printf "export MAZE_FEED_BASE_URL='https://pkg.packagemaze.com/org/injected-build-url'\n"
-    printf "export MAZE_PURPOSE='docker-build'\n"
-    printf "export MAZE_ARTIFACT_PROTOCOL='npm'\n"
-    printf "export MAZE_BUILD_NUMBER='482'\n"
-    printf "export MAZE_BUILD_URL='https://www.packagemaze.com/org/builds/482\nsecret_args=pwned'\n"
+  "auth docker-bundle --feed org/injected-build-url --purpose docker-build --format shell")
+    emit_docker_bundle_shell fake-docker-token org/injected-build-url https://pkg.packagemaze.com/org/injected-build-url npm "$fixture_build_number" $'https://www.packagemaze.com/org/builds/482\nsecret_args=pwned'
     ;;
-  "auth exchange-oidc --feed org/missing-metadata --purpose docker-build --format shell")
-    write_shell_exchange fake-missing-metadata-token org/missing-metadata "" npm "$fixture_build_number" "$fixture_build_url"
+  "auth docker-bundle --feed org/missing-metadata --purpose docker-build --format shell")
+    printf 'Feed Base URL is missing.\n' >&2
+    exit 1
     ;;
-  "auth exchange-oidc --feed org/old-cli --purpose docker-build --format shell")
-    printf 'export MAZE_TOKEN=%s\n' "'fake-old-cli-token'"
-    printf 'export MAZE_TOKEN_EXPIRES_AT=%s\n' "'2026-06-26T00:15:00Z'"
-    printf 'export MAZE_FEED=%s\n' "'org/old-cli'"
-    printf 'export MAZE_PURPOSE=%s\n' "'docker-build'"
+  "auth docker-bundle --feed org/old-cli --purpose docker-build --format shell")
+    printf 'unknown command "docker-bundle" for "maze auth"\n' >&2
+    exit 1
     ;;
-  "auth exchange-oidc --feed org/unsupported --purpose docker-build --format shell")
-    write_shell_exchange fake-unsupported-token org/unsupported https://pkg.packagemaze.com/org/unsupported maven "$fixture_build_number" "$fixture_build_url"
+  "auth docker-bundle --feed org/unsupported --purpose docker-build --format shell")
+    printf 'Unsupported Artifact Protocol for docker-build: maven\n' >&2
+    exit 1
     ;;
   "auth exchange-oidc --feed org/legacy-build --purpose install --format github-output")
     printf '::add-mask::fake-legacy-install-token\n'
@@ -115,14 +245,14 @@ case "$*" in
     printf 'artifact_protocol=npm\n' >> "$GITHUB_OUTPUT"
     printf 'feed_base_url=https://pkg.packagemaze.com/org/legacy-build\n' >> "$GITHUB_OUTPUT"
     ;;
-  "auth exchange-oidc --feed org/legacy-build --purpose docker-build --format shell")
-    write_shell_exchange fake-legacy-docker-token org/legacy-build https://pkg.packagemaze.com/org/legacy-build npm "" ""
+  "auth docker-bundle --feed org/legacy-build --purpose docker-build --format shell")
+    emit_docker_bundle_shell fake-legacy-docker-token org/legacy-build https://pkg.packagemaze.com/org/legacy-build npm "" ""
     ;;
-  "auth exchange-oidc --feed org/mismatched-build --purpose docker-build --format shell")
-    write_shell_exchange fake-mismatched-docker-token org/mismatched-build https://pkg.packagemaze.com/org/mismatched-build npm not-a-number "$fixture_build_url"
+  "auth docker-bundle --feed org/mismatched-build --purpose docker-build --format shell")
+    emit_docker_bundle_shell fake-mismatched-docker-token org/mismatched-build https://pkg.packagemaze.com/org/mismatched-build npm not-a-number "$fixture_build_url"
     ;;
-  "auth exchange-oidc --feed org/incomplete-build --purpose docker-build --format shell")
-    write_shell_exchange fake-incomplete-docker-token org/incomplete-build https://pkg.packagemaze.com/org/incomplete-build npm "$fixture_build_number" ""
+  "auth docker-bundle --feed org/incomplete-build --purpose docker-build --format shell")
+    emit_docker_bundle_shell fake-incomplete-docker-token org/incomplete-build https://pkg.packagemaze.com/org/incomplete-build npm "$fixture_build_number" ""
     ;;
   "auth exchange-oidc --feed org/feed --purpose publish --format github-output" | \
     "auth exchange-oidc --feed org/feed --purpose publish --format github-output --package @scope/package")

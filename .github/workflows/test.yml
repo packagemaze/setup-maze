@@ -32,6 +32,7 @@ jobs:
           set -euo pipefail
           "$BINARY" version
           maze version
+          "$BINARY" auth docker-bundle --help
 
       - name: Check the pinned release installs for PowerShell steps
         if: runner.os == 'Windows'
@@ -41,6 +42,7 @@ jobs:
         run: |
           & $env:BINARY version
           maze version
+          & $env:BINARY auth docker-bundle --help
 
       - id: fake_release
         name: Create fake release assets

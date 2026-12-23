@@ -4,7 +4,7 @@ description: Install the PackageMaze maze CLI
 inputs:
   version:
     description: PackageMaze CLI release tag to install. setup-maze verifies the download against the SHA-256 it pins for that release in maze-checksums.txt.
-    default: v0.0.22
+    default: v0.0.23
   sha256:
     description: SHA-256 of the maze archive for this runner. Needed only for a release setup-maze pins no hash for.
     required: false
@@ -352,10 +352,6 @@ runs:
         set -euo pipefail
         umask 077
 
-        shell_quote() {
-          printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
-        }
-
         has_newline() {
           [[ "$1" == *$'\n'* || "$1" == *$'\r'* ]]
         }
@@ -363,34 +359,50 @@ runs:
         https_url_re='^https://([A-Za-z0-9._-]+|\[[0-9A-Fa-f:]+\])(:[0-9]+)?(/[A-Za-z0-9._~/%+-]*)?$'
         loopback_http_re='^http://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?(/[A-Za-z0-9._~/%+-]*)?$'
 
-        exchange_file="$(mktemp "${RUNNER_TEMP}/packagemaze-exchange.XXXXXXXX")"
-        trap 'rm -f "$exchange_file"' EXIT
-        "$MAZE_BINARY" auth exchange-oidc --feed "$FEED" --purpose docker-build --setup-invocation-id "$SETUP_INVOCATION_ID" --format shell > "$exchange_file"
-        unset MAZE_BUILD_NUMBER MAZE_BUILD_URL
-        # shellcheck disable=SC1090
-        . "$exchange_file"
-        rm -f "$exchange_file"
+        bundle_args=(auth docker-bundle --feed "$FEED" --purpose docker-build --setup-invocation-id "$SETUP_INVOCATION_ID" --output-dir "$RUNNER_TEMP" --format shell)
+        if [ -n "$REQUESTED_SECRET_ID" ]; then
+          bundle_args+=(--secret-id "$REQUESTED_SECRET_ID")
+        fi
 
+        bundle_file="$(mktemp "${RUNNER_TEMP}/packagemaze-docker-bundle.XXXXXXXX")"
+        trap 'rm -f "$bundle_file"' EXIT
+        "$MAZE_BINARY" "${bundle_args[@]}" > "$bundle_file"
+        unset MAZE_DOCKER_SECRET_ID MAZE_DOCKER_SECRET_PATH MAZE_DOCKER_SECRET_ARGS MAZE_DOCKER_SECRET_FILES MAZE_FEED MAZE_FEED_BASE_URL MAZE_ARTIFACT_PROTOCOL MAZE_TOKEN_EXPIRES_AT MAZE_BUILD_NUMBER MAZE_BUILD_URL
+        # shellcheck disable=SC1090
+        . "$bundle_file"
+        rm -f "$bundle_file"
+
+        secret_id="${MAZE_DOCKER_SECRET_ID:-}"
+        secret_file="${MAZE_DOCKER_SECRET_PATH:-}"
+        secret_args="${MAZE_DOCKER_SECRET_ARGS:-}"
+        secret_files="${MAZE_DOCKER_SECRET_FILES:-}"
         BUILD_NUMBER="${MAZE_BUILD_NUMBER:-}"
         BUILD_URL="${MAZE_BUILD_URL:-}"
-        PACKAGE_MAZE_TOKEN="${MAZE_TOKEN:-}"
-        FEED_BASE_URL="${MAZE_FEED_BASE_URL:-}"
-        FEED_PROTOCOL="${MAZE_ARTIFACT_PROTOCOL:-}"
-        unset MAZE_BUILD_NUMBER MAZE_BUILD_URL MAZE_TOKEN MAZE_TOKEN_EXPIRES_AT MAZE_FEED MAZE_FEED_BASE_URL MAZE_PURPOSE MAZE_ARTIFACT_PROTOCOL
+        unset MAZE_DOCKER_SECRET_ID MAZE_DOCKER_SECRET_PATH MAZE_DOCKER_SECRET_ARGS MAZE_DOCKER_SECRET_FILES MAZE_FEED MAZE_FEED_BASE_URL MAZE_ARTIFACT_PROTOCOL MAZE_TOKEN_EXPIRES_AT MAZE_BUILD_NUMBER MAZE_BUILD_URL
 
-        if has_newline "$PACKAGE_MAZE_TOKEN" || [[ ! "$PACKAGE_MAZE_TOKEN" =~ ^[A-Za-z0-9._~+=-]+$ ]]; then
-          printf 'PackageMaze token for docker-build is missing or contains invalid characters.\n' >&2
+        if [ -z "$secret_id" ] || has_newline "$secret_id" || [[ ! "$secret_id" =~ ^packagemaze[_-][a-z0-9]+([_.-][a-z0-9]+)*$ ]]; then
+          printf 'Docker secret-id from maze auth docker-bundle is missing or invalid.\n' >&2
           exit 1
         fi
-        printf '::add-mask::%s\n' "$PACKAGE_MAZE_TOKEN"
-
+        secret_id_lower="$(printf '%s' "$secret_id" | tr '[:upper:]' '[:lower:]')"
+        if [[ "$secret_id_lower" =~ (^|[_.-])token([_.-]|$) ]]; then
+          printf 'Docker secret-id must not include a token segment; use a bundle id such as packagemaze_npm or packagemaze_pypi.\n' >&2
+          exit 1
+        fi
+        if [ -z "$secret_file" ] || has_newline "$secret_file" || [ ! -f "$secret_file" ]; then
+          printf 'Docker secret bundle file from maze auth docker-bundle is missing or invalid.\n' >&2
+          exit 1
+        fi
+        if [ -z "$secret_args" ] || has_newline "$secret_args" || [ -z "$secret_files" ] || has_newline "$secret_files"; then
+          printf 'Docker secret outputs from maze auth docker-bundle are missing or invalid.\n' >&2
+          exit 1
+        fi
         if [ -n "$BUILD_NUMBER" ]; then
           if has_newline "$BUILD_NUMBER" || [[ ! "$BUILD_NUMBER" =~ ^[A-Za-z0-9._-]+$ ]]; then
             printf 'Build number for docker-build contains invalid characters.\n' >&2
             exit 1
           fi
         fi
-
         if [ -n "$BUILD_URL" ]; then
           if has_newline "$BUILD_URL" || { [[ ! "$BUILD_URL" =~ $https_url_re ]] && [[ ! "$BUILD_URL" =~ $loopback_http_re ]]; }; then
             printf 'Build URL for docker-build must be a single-line https:// URL.\n' >&2
@@ -398,141 +410,6 @@ runs:
           fi
           printf 'PackageMaze Build #%s: %s\n' "$BUILD_NUMBER" "$BUILD_URL"
         fi
-
-        if [ -z "$FEED_BASE_URL" ]; then
-          printf 'Docker bundles need maze CLI v0.0.2+ so setup-maze can receive the Feed Base URL.\n' >&2
-          exit 1
-        fi
-
-        feed_url="${FEED_BASE_URL%/}"
-        if has_newline "$feed_url"; then
-          printf 'Feed Base URL for docker-build contains an invalid newline.\n' >&2
-          exit 1
-        fi
-        if [[ "$feed_url" =~ $https_url_re ]]; then
-          feed_scheme="https"
-        elif [[ "$feed_url" =~ $loopback_http_re ]]; then
-          feed_scheme="http"
-        else
-          printf 'Feed Base URL for docker-build must start with https:// (or http:// only for loopback hosts).\n' >&2
-          exit 1
-        fi
-        auth_path="${feed_url#http://}"
-        auth_path="${auth_path#https://}"
-
-        case "$FEED_PROTOCOL" in
-          npm)
-            secret_id="packagemaze_npm"
-            if [ -n "$REQUESTED_SECRET_ID" ]; then
-              secret_id="$REQUESTED_SECRET_ID"
-            fi
-            if [[ ! "$secret_id" =~ ^packagemaze[_-]npm([_.-][a-z0-9]+)*$ ]]; then
-              printf 'Docker npm secret-id must be packagemaze_npm or a lowercase packagemaze_npm-prefixed id.\n' >&2
-              exit 1
-            fi
-            secret_id_lower="$(printf '%s' "$secret_id" | tr '[:upper:]' '[:lower:]')"
-            if [[ "$secret_id_lower" =~ (^|[_.-])token([_.-]|$) ]]; then
-              printf 'Docker npm secret-id must not include a token segment; use a bundle id such as packagemaze_npm or packagemaze_npm_web.\n' >&2
-              exit 1
-            fi
-            secret_file="$(mktemp "${RUNNER_TEMP}/packagemaze-npm.XXXXXXXX")"
-            {
-              printf 'packagemaze_docker_cleanup() {\n'
-              printf '  PACKAGEMAZE_DOCKER_CLEANUP_IFS="$IFS"\n'
-              printf '  IFS=:\n'
-              printf '  for packagemaze_docker_config_dir in ${PACKAGEMAZE_DOCKER_CONFIG_DIRS:-}; do\n'
-              printf '    [ -n "$packagemaze_docker_config_dir" ] && rm -rf "$packagemaze_docker_config_dir"\n'
-              printf '  done\n'
-              printf '  IFS="$PACKAGEMAZE_DOCKER_CLEANUP_IFS"\n'
-              printf '}\n'
-              printf 'PACKAGEMAZE_NPM_TOKEN=%s\n' "$(shell_quote "$PACKAGE_MAZE_TOKEN")"
-              printf 'PACKAGEMAZE_NPM_FEED_URL=%s\n' "$(shell_quote "${feed_url}/")"
-              printf 'PACKAGEMAZE_NPM_AUTH_PATH=%s\n' "$(shell_quote "$auth_path")"
-              printf 'PACKAGEMAZE_NPM_CONFIG_DIR="$(mktemp -d)"\n'
-              printf 'PACKAGEMAZE_DOCKER_SCOPE="$$:${BASHPID:-}:${BASH_SUBSHELL:-0}:${ZSH_SUBSHELL:-0}"\n'
-              printf 'PACKAGEMAZE_DOCKER_TRAP_OK=0\n'
-              printf 'if [ "${PACKAGEMAZE_DOCKER_CLEANUP_SCOPE:-}" = "$PACKAGEMAZE_DOCKER_SCOPE" ]; then\n'
-              printf '  trap > "$PACKAGEMAZE_NPM_CONFIG_DIR/.packagemaze_traps"\n'
-              printf '  while IFS= read -r packagemaze_trap_line; do\n'
-              printf '    case "$packagemaze_trap_line" in\n'
-              printf '      *packagemaze_docker_cleanup*EXIT* | *packagemaze_docker_cleanup*0*) PACKAGEMAZE_DOCKER_TRAP_OK=1 ;;\n'
-              printf '    esac\n'
-              printf '  done < "$PACKAGEMAZE_NPM_CONFIG_DIR/.packagemaze_traps"\n'
-              printf '  rm -f "$PACKAGEMAZE_NPM_CONFIG_DIR/.packagemaze_traps"\n'
-              printf 'fi\n'
-              printf 'if [ "$PACKAGEMAZE_DOCKER_TRAP_OK" != "1" ]; then\n'
-              printf '  PACKAGEMAZE_DOCKER_CONFIG_DIRS=""\n'
-              printf '  PACKAGEMAZE_DOCKER_CLEANUP_SCOPE="$PACKAGEMAZE_DOCKER_SCOPE"\n'
-              printf '  trap packagemaze_docker_cleanup EXIT\n'
-              printf 'fi\n'
-              printf 'unset PACKAGEMAZE_DOCKER_SCOPE PACKAGEMAZE_DOCKER_TRAP_OK packagemaze_trap_line\n'
-              printf 'PACKAGEMAZE_DOCKER_CONFIG_DIRS="${PACKAGEMAZE_DOCKER_CONFIG_DIRS:-}:$PACKAGEMAZE_NPM_CONFIG_DIR"\n'
-              printf 'printf '\''registry=%%s\\nreplace-registry-host=always\\n//%%s/:_authToken=%%s\\n'\'' "$PACKAGEMAZE_NPM_FEED_URL" "$PACKAGEMAZE_NPM_AUTH_PATH" "$PACKAGEMAZE_NPM_TOKEN" > "$PACKAGEMAZE_NPM_CONFIG_DIR/npmrc"\n'
-              printf 'export NPM_CONFIG_USERCONFIG="$PACKAGEMAZE_NPM_CONFIG_DIR/npmrc"\n'
-              printf 'export COREPACK_NPM_REGISTRY="$PACKAGEMAZE_NPM_FEED_URL"\n'
-              printf 'unset PACKAGEMAZE_NPM_TOKEN\n'
-            } > "$secret_file"
-            ;;
-          pypi)
-            secret_id="packagemaze_pypi"
-            if [ -n "$REQUESTED_SECRET_ID" ]; then
-              secret_id="$REQUESTED_SECRET_ID"
-            fi
-            if [[ ! "$secret_id" =~ ^packagemaze[_-]pypi([_.-][a-z0-9]+)*$ ]]; then
-              printf 'Docker PyPI secret-id must be packagemaze_pypi or a lowercase packagemaze_pypi-prefixed id.\n' >&2
-              exit 1
-            fi
-            secret_id_lower="$(printf '%s' "$secret_id" | tr '[:upper:]' '[:lower:]')"
-            if [[ "$secret_id_lower" =~ (^|[_.-])token([_.-]|$) ]]; then
-              printf 'Docker PyPI secret-id must not include a token segment; use a bundle id such as packagemaze_pypi or packagemaze_pypi_api.\n' >&2
-              exit 1
-            fi
-            secret_file="$(mktemp "${RUNNER_TEMP}/packagemaze-pypi.XXXXXXXX")"
-            {
-              printf 'packagemaze_docker_cleanup() {\n'
-              printf '  PACKAGEMAZE_DOCKER_CLEANUP_IFS="$IFS"\n'
-              printf '  IFS=:\n'
-              printf '  for packagemaze_docker_config_dir in ${PACKAGEMAZE_DOCKER_CONFIG_DIRS:-}; do\n'
-              printf '    [ -n "$packagemaze_docker_config_dir" ] && rm -rf "$packagemaze_docker_config_dir"\n'
-              printf '  done\n'
-              printf '  IFS="$PACKAGEMAZE_DOCKER_CLEANUP_IFS"\n'
-              printf '}\n'
-              printf 'PACKAGEMAZE_PYPI_TOKEN=%s\n' "$(shell_quote "$PACKAGE_MAZE_TOKEN")"
-              printf 'PACKAGEMAZE_PIP_CONFIG_DIR="$(mktemp -d)"\n'
-              printf 'PACKAGEMAZE_DOCKER_SCOPE="$$:${BASHPID:-}:${BASH_SUBSHELL:-0}:${ZSH_SUBSHELL:-0}"\n'
-              printf 'PACKAGEMAZE_DOCKER_TRAP_OK=0\n'
-              printf 'if [ "${PACKAGEMAZE_DOCKER_CLEANUP_SCOPE:-}" = "$PACKAGEMAZE_DOCKER_SCOPE" ]; then\n'
-              printf '  trap > "$PACKAGEMAZE_PIP_CONFIG_DIR/.packagemaze_traps"\n'
-              printf '  while IFS= read -r packagemaze_trap_line; do\n'
-              printf '    case "$packagemaze_trap_line" in\n'
-              printf '      *packagemaze_docker_cleanup*EXIT* | *packagemaze_docker_cleanup*0*) PACKAGEMAZE_DOCKER_TRAP_OK=1 ;;\n'
-              printf '    esac\n'
-              printf '  done < "$PACKAGEMAZE_PIP_CONFIG_DIR/.packagemaze_traps"\n'
-              printf '  rm -f "$PACKAGEMAZE_PIP_CONFIG_DIR/.packagemaze_traps"\n'
-              printf 'fi\n'
-              printf 'if [ "$PACKAGEMAZE_DOCKER_TRAP_OK" != "1" ]; then\n'
-              printf '  PACKAGEMAZE_DOCKER_CONFIG_DIRS=""\n'
-              printf '  PACKAGEMAZE_DOCKER_CLEANUP_SCOPE="$PACKAGEMAZE_DOCKER_SCOPE"\n'
-              printf '  trap packagemaze_docker_cleanup EXIT\n'
-              printf 'fi\n'
-              printf 'unset PACKAGEMAZE_DOCKER_SCOPE PACKAGEMAZE_DOCKER_TRAP_OK packagemaze_trap_line\n'
-              printf 'PACKAGEMAZE_DOCKER_CONFIG_DIRS="${PACKAGEMAZE_DOCKER_CONFIG_DIRS:-}:$PACKAGEMAZE_PIP_CONFIG_DIR"\n'
-              printf 'PACKAGEMAZE_PYPI_INDEX_SCHEME=%s\n' "$(shell_quote "$feed_scheme")"
-              printf 'PACKAGEMAZE_PYPI_AUTH_PATH=%s\n' "$(shell_quote "$auth_path")"
-              printf 'printf '\''[global]\\nindex-url = %%s://__token__:%%s@%%s/simple/\\n'\'' "$PACKAGEMAZE_PYPI_INDEX_SCHEME" "$PACKAGEMAZE_PYPI_TOKEN" "$PACKAGEMAZE_PYPI_AUTH_PATH" > "$PACKAGEMAZE_PIP_CONFIG_DIR/pip.conf"\n'
-              printf 'export PIP_CONFIG_FILE="$PACKAGEMAZE_PIP_CONFIG_DIR/pip.conf"\n'
-              printf 'export PIP_INDEX_URL="${PACKAGEMAZE_PYPI_INDEX_SCHEME}://__token__:${PACKAGEMAZE_PYPI_TOKEN}@${PACKAGEMAZE_PYPI_AUTH_PATH}/simple/"\n'
-              printf 'export UV_INDEX_URL="$PIP_INDEX_URL"\n'
-              printf 'unset PACKAGEMAZE_PYPI_TOKEN\n'
-            } > "$secret_file"
-            ;;
-          *)
-            printf 'Unsupported or missing Artifact Protocol for docker-build. Docker bundles need maze CLI v0.0.2+ and an npm or PyPI Feed.\n' >&2
-            exit 1
-            ;;
-        esac
-
-        chmod 0600 "$secret_file"
 
         delim_hex="$(LC_ALL=C od -An -N16 -tx1 /dev/urandom | tr -d '[:space:]')"
         if [[ ! "$delim_hex" =~ ^[0-9a-f]{32}$ ]]; then
@@ -548,9 +425,9 @@ runs:
             printf 'build_url=%s\n' "$BUILD_URL"
           fi
           printf 'secret_files<<%s\n' "$output_delim"
-          printf '%s=%s\n' "$secret_id" "$secret_file"
+          printf '%s\n' "$secret_files"
           printf '%s\n' "$output_delim"
-          printf 'secret_args=--secret id=%s,src=%s\n' "$secret_id" "$(shell_quote "$secret_file")"
+          printf 'secret_args=%s\n' "$secret_args"
           printf 'secret_id=%s\n' "$secret_id"
           printf 'secret_path=%s\n' "$secret_file"
         } >> "$GITHUB_OUTPUT"
