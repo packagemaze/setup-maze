@@ -103,18 +103,46 @@ RUN --mount=type=secret,id=packagemaze_pypi \
     . /run/secrets/packagemaze_pypi && pip install -r requirements.txt
 ```
 
+For NuGet Feeds, mount `packagemaze_nuget`:
+
+```dockerfile
+# syntax=docker/dockerfile:1.7
+RUN --mount=type=secret,id=packagemaze_nuget,required=true \
+    . /run/secrets/packagemaze_nuget && dotnet restore
+```
+
+For Maven Feeds, mount `packagemaze_maven`. Maven must be 3.9 or later:
+
+```dockerfile
+# syntax=docker/dockerfile:1.7
+RUN --mount=type=secret,id=packagemaze_maven,required=true \
+    . /run/secrets/packagemaze_maven && mvn package
+```
+
+Gradle needs the init script of the bundle on its command line. Without it,
+Gradle uses the repositories of the project:
+
+```dockerfile
+# syntax=docker/dockerfile:1.7
+RUN --mount=type=secret,id=packagemaze_maven,required=true \
+    . /run/secrets/packagemaze_maven && ./gradlew --no-daemon --init-script "$MAZE_GRADLE_INIT_SCRIPT" build
+```
+
 The generated PyPI bundle also exports pip and `uv pip` index settings for the
-same PackageMaze Feed during that `RUN` instruction. Docker bundles do not
-expose a generic `MAZE_TOKEN` environment variable.
+same PackageMaze Feed during that `RUN` instruction. npm and PyPI bundles do not
+expose a generic `MAZE_TOKEN` environment variable. NuGet and Maven bundles do,
+because the configuration they write refers to it.
 
 After sourcing a generated Docker bundle, let that bundle own package-client
 configuration for the `RUN`. Do not reset its exported config environment
 variables or pass registry/index/config flags such as `--userconfig`,
 `--registry`, `--@scope:registry`, `--index-url`, `--extra-index-url`,
-`--default-index`, `--index`, `--no-index`, or `--find-links`.
+`--default-index`, `--index`, `--no-index`, `--find-links`, `--configfile`,
+`--source`, or Maven's `-s` and `-gs`.
 
-Docker bundles currently complete npm/pnpm installs for npm Feeds and pip or
-`uv pip` installs for PyPI Feeds. `uv sync`, Yarn, Bun, Poetry, and PDM Docker
+Docker bundles currently complete npm/pnpm installs for npm Feeds, pip or
+`uv pip` installs for PyPI Feeds, `dotnet restore` for NuGet Feeds, and Maven and
+Gradle builds for Maven Feeds. `uv sync`, Yarn, Bun, Poetry, and PDM Docker
 installs need first-class bundle support before PackageMaze can treat them as
 complete.
 
@@ -156,7 +184,8 @@ anywhere in that Dockerfile to each target-specific build.
 If one Docker build needs two Feeds that use the same Artifact Protocol, keep
 one setup-maze step per Feed and give each step a distinct lowercase,
 protocol-matched `secret-id`, such as `packagemaze_npm_web` and
-`packagemaze_npm_admin`. Use those ids in the matching Dockerfile mounts.
+`packagemaze_npm_admin`, `packagemaze_nuget_<name>`, or `packagemaze_maven_<name>`.
+Use those ids in the matching Dockerfile mounts.
 
 A publish token is for one Feed and publishes any package there:
 
@@ -195,6 +224,88 @@ steps:
     env:
       PIP_INDEX_URL: https://__token__:${{ steps.maze.outputs.token }}@pkg.packagemaze.com/<organization>/<feed>/simple/
 ```
+
+.NET projects restore from a NuGet Feed in the same way. This example assumes
+that your project `nuget.config` names the Feed and reads the token from
+`MAZE_TOKEN`:
+
+```yaml
+permissions:
+  contents: read
+  id-token: write
+
+steps:
+  - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+  - id: packagemaze-token
+    uses: packagemaze/setup-maze@v0.0.8
+    with:
+      feed: <organization>/<nuget-feed>
+      purpose: install
+  - run: dotnet restore
+    env:
+      MAZE_TOKEN: ${{ steps.packagemaze-token.outputs.token }}
+  - run: dotnet build --no-restore
+```
+
+To publish, `NuGet/login` signs in with the job's identity, so the job stores no
+API key. Add these steps after `actions/checkout` and the `packagemaze-token`
+step above:
+
+```yaml
+- run: dotnet pack --configuration Release --output nupkgs
+  env:
+    MAZE_TOKEN: ${{ steps.packagemaze-token.outputs.token }}
+- uses: NuGet/login@v1
+  id: packagemaze
+  with:
+    user: packagemaze
+    token-service-url: https://pkg.packagemaze.com/<organization>/<nuget-feed>/api/v2/token
+    audience: https://api.packagemaze.com
+- run: dotnet nuget push "nupkgs/*.nupkg" --source https://pkg.packagemaze.com/<organization>/<nuget-feed>/v3/push --api-key ${{ steps.packagemaze.outputs.NUGET_API_KEY }}
+```
+
+Maven and Gradle builds install from a Maven Feed. This example assumes that
+your project's Maven settings or `settings.gradle` name the Feed and read the
+token from `MAZE_TOKEN`. For Gradle, run `./gradlew build` instead of `mvn verify`:
+
+```yaml
+permissions:
+  contents: read
+  id-token: write
+
+steps:
+  - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+  - id: packagemaze-token
+    uses: packagemaze/setup-maze@v0.0.8
+    with:
+      feed: <organization>/<maven-feed>
+      purpose: install
+  - name: Build
+    run: mvn verify
+    env:
+      MAZE_TOKEN: ${{ steps.packagemaze-token.outputs.token }}
+```
+
+`maze publish` publishes the files of a build. For Maven, let the build write its
+release into an empty folder with the install token, then publish that folder
+with a publish token. Add these steps after the build above:
+
+```yaml
+- run: mvn deploy -DaltDeploymentRepository=local::file:./target/staging
+  env:
+    MAZE_TOKEN: ${{ steps.packagemaze-token.outputs.token }}
+- id: packagemaze-publish-token
+  uses: packagemaze/setup-maze@v0.0.8
+  with:
+    feed: <organization>/<maven-feed>
+    purpose: publish
+- run: maze publish target/staging --feed <organization>/<maven-feed>
+  env:
+    MAZE_TOKEN: ${{ steps.packagemaze-publish-token.outputs.token }}
+```
+
+For .NET packages, name the files:
+`maze publish nupkgs/*.nupkg --feed <organization>/<nuget-feed>`.
 
 If a single job needs multiple Feeds of one Organization for `install` or `test`,
 pass `feeds` (newline- or comma-separated, up to 20 Feeds) to obtain one Token

@@ -31,7 +31,7 @@ inputs:
     description: No longer needed. A publish token is for its Feed and publishes any package there; a name given here is passed on and ignored.
     required: false
   secret-id:
-    description: Optional BuildKit secret id for purpose docker-build. Use a lowercase protocol-matched packagemaze_npm_* or packagemaze_pypi_* bundle id only when one Docker build needs multiple same-protocol PackageMaze Feeds. Do not include a token segment.
+    description: Optional BuildKit secret id for purpose docker-build. Use a lowercase protocol-matched packagemaze_npm_*, packagemaze_pypi_*, packagemaze_nuget_* or packagemaze_maven_* bundle id only when one Docker build needs multiple same-protocol PackageMaze Feeds. Do not include a token segment.
     required: false
 
 outputs:
