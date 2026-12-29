@@ -20,7 +20,7 @@ permissions:
   contents: read
 
 steps:
-  - uses: packagemaze/setup-maze@v0.0.8
+  - uses: packagemaze/setup-maze@v0.0.20
   - run: maze version
 ```
 
@@ -36,7 +36,7 @@ permissions:
 
 steps:
   - id: maze
-    uses: packagemaze/setup-maze@v0.0.8
+    uses: packagemaze/setup-maze@v0.0.20
     with:
       feed: <organization>/<feed>
       purpose: install
@@ -72,7 +72,7 @@ steps:
   - uses: actions/checkout@v6
 
   - id: maze-docker
-    uses: packagemaze/setup-maze@v0.0.8
+    uses: packagemaze/setup-maze@v0.0.20
     with:
       feed: <organization>/<feed>
       purpose: docker-build
@@ -152,12 +152,12 @@ per Feed and list each `secret_files` output directly under the same
 
 ```yaml
 - id: maze-npm-docker
-  uses: packagemaze/setup-maze@v0.0.8
+  uses: packagemaze/setup-maze@v0.0.20
   with:
     feed: <organization>/<npm-feed>
     purpose: docker-build
 - id: maze-pypi-docker
-  uses: packagemaze/setup-maze@v0.0.8
+  uses: packagemaze/setup-maze@v0.0.20
   with:
     feed: <organization>/<pypi-feed>
     purpose: docker-build
@@ -196,7 +196,7 @@ permissions:
 
 steps:
   - id: maze
-    uses: packagemaze/setup-maze@v0.0.8
+    uses: packagemaze/setup-maze@v0.0.20
     with:
       feed: <organization>/<feed>
       purpose: publish
@@ -216,7 +216,7 @@ permissions:
 
 steps:
   - id: maze
-    uses: packagemaze/setup-maze@v0.0.8
+    uses: packagemaze/setup-maze@v0.0.20
     with:
       feed: <organization>/<feed>
 
@@ -237,7 +237,7 @@ permissions:
 steps:
   - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
   - id: packagemaze-token
-    uses: packagemaze/setup-maze@v0.0.8
+    uses: packagemaze/setup-maze@v0.0.20
     with:
       feed: <organization>/<nuget-feed>
       purpose: install
@@ -276,7 +276,7 @@ permissions:
 steps:
   - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
   - id: packagemaze-token
-    uses: packagemaze/setup-maze@v0.0.8
+    uses: packagemaze/setup-maze@v0.0.20
     with:
       feed: <organization>/<maven-feed>
       purpose: install
@@ -295,7 +295,7 @@ with a publish token. Add these steps after the build above:
   env:
     MAZE_TOKEN: ${{ steps.packagemaze-token.outputs.token }}
 - id: packagemaze-publish-token
-  uses: packagemaze/setup-maze@v0.0.8
+  uses: packagemaze/setup-maze@v0.0.20
   with:
     feed: <organization>/<maven-feed>
     purpose: publish
@@ -318,7 +318,7 @@ permissions:
 
 steps:
   - id: maze
-    uses: packagemaze/setup-maze@v0.0.8
+    uses: packagemaze/setup-maze@v0.0.20
     with:
       feeds: |
         <organization>/npm
@@ -349,7 +349,7 @@ repository configuration.
 
 | Name               | Default                   | Description                                                                                                                                                                                          |
 | ------------------ | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `version`          | `v0.0.26`                 | PackageMaze CLI release tag to install.                                                                                                                                                              |
+| `version`          | `v0.0.27`                 | PackageMaze CLI release tag to install.                                                                                                                                                              |
 | `sha256`           | pinned for `version`      | SHA-256 of the maze archive for this runner. Needed only for a release `maze-checksums.txt` does not list.                                                                                           |
 | `repository`       | `packagemaze/maze-cli`    | GitHub repository that publishes maze CLI release assets.                                                                                                                                            |
 | `install-dir`      | runner temp directory     | Directory where the maze binary is installed.                                                                                                                                                        |
