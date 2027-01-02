@@ -21,18 +21,19 @@ inputs:
     description: PackageMaze Feed in org/feed form. When omitted (and feeds is omitted), setup-maze only installs maze.
     required: false
   feeds:
-    description: Multiple PackageMaze Feeds in org/feed form separated by newlines or commas (up to 20) to request one Token covering several Feeds of one Organization. Cannot be combined with feed, purpose publish, or purpose docker-build.
+    description: Multiple PackageMaze Feeds in org/feed form separated by newlines or commas (up to 20) to request one Token covering several Feeds of one Organization. Cannot be combined with feed or purpose publish.
     required: false
   purpose:
-    description: PackageMaze token purpose.
+    description: PackageMaze token purpose (install, publish, or test).
     required: false
     default: install
   package:
     description: No longer needed. A publish token is for its Feed and publishes any package there; a name given here is passed on and ignored.
     required: false
-  secret-id:
-    description: Optional BuildKit secret id for purpose docker-build. Use a lowercase protocol-matched packagemaze_npm_*, packagemaze_pypi_*, packagemaze_nuget_* or packagemaze_maven_* bundle id only when one Docker build needs multiple same-protocol PackageMaze Feeds. Do not include a token segment.
+  token-file:
+    description: Write the exchanged PackageMaze token to a mode-0600 file in RUNNER_TEMP and expose its path as outputs.token_file (useful for Docker BuildKit --secret mounts).
     required: false
+    default: "false"
 
 outputs:
   binary:
@@ -42,26 +43,17 @@ outputs:
     description: Directory added to PATH.
     value: ${{ steps.install.outputs.path }}
   token:
-    description: PackageMaze token for non-Docker package-client steps when feed or feeds is set.
+    description: PackageMaze token when feed or feeds is set.
     value: ${{ steps.token-output.outputs.token }}
+  token_file:
+    description: Runner-temp mode-0600 file holding the raw PackageMaze token when token-file is true.
+    value: ${{ steps.token-output.outputs.token_file }}
   build_number:
     description: Organization-scoped PackageMaze Build number returned by token exchange when supported.
-    value: ${{ steps.exchange.outputs.build_number || steps.docker-secrets.outputs.build_number }}
+    value: ${{ steps.exchange.outputs.build_number }}
   build_url:
     description: Canonical PackageMaze Build report URL returned by token exchange when supported.
-    value: ${{ steps.exchange.outputs.build_url || steps.docker-secrets.outputs.build_url }}
-  secret_files:
-    description: docker/build-push-action secret-files value for purpose docker-build.
-    value: ${{ steps.docker-secrets.outputs.secret_files }}
-  secret_args:
-    description: docker buildx build --secret arguments for purpose docker-build.
-    value: ${{ steps.docker-secrets.outputs.secret_args }}
-  secret_id:
-    description: BuildKit secret id to mount in Dockerfile for purpose docker-build.
-    value: ${{ steps.docker-secrets.outputs.secret_id }}
-  secret_path:
-    description: Runner-temp secret bundle path for purpose docker-build cleanup.
-    value: ${{ steps.docker-secrets.outputs.secret_path }}
+    value: ${{ steps.exchange.outputs.build_url }}
 
 runs:
   using: composite
@@ -186,29 +178,34 @@ runs:
         printf 'path=%s\n' "$install_dir" >> "$GITHUB_OUTPUT"
 
     - id: validate-token-inputs
-      if: ${{ inputs.feed != '' || inputs.feeds != '' || inputs.package != '' || inputs.secret-id != '' || inputs.purpose == 'docker-build' || inputs.purpose == 'publish' }}
+      if: ${{ inputs.feed != '' || inputs.feeds != '' || inputs.package != '' || inputs.purpose == 'docker-build' || inputs.purpose == 'publish' || inputs.token-file != 'false' }}
       shell: bash
       env:
         FEED: ${{ inputs.feed }}
         FEEDS: ${{ inputs.feeds }}
         PACKAGE_NAME: ${{ inputs.package }}
         PURPOSE: ${{ inputs.purpose }}
-        SECRET_ID: ${{ inputs.secret-id }}
+        TOKEN_FILE: ${{ inputs.token-file }}
       run: |
         set -euo pipefail
 
+        if [ "$PURPOSE" = "docker-build" ]; then
+          printf 'purpose: docker-build has been retired; use purpose: install with token-file: true and pass outputs.token_file to Docker BuildKit --secret.\n' >&2
+          exit 1
+        fi
+
+        if [ "$TOKEN_FILE" != "true" ] && [ "$TOKEN_FILE" != "false" ]; then
+          printf 'token-file must be true or false.\n' >&2
+          exit 1
+        fi
+
+        if [ "$TOKEN_FILE" = "true" ] && [ -z "$FEED" ] && [ -z "$FEEDS" ]; then
+          printf 'token-file: true requires feed or feeds so setup-maze can request a token.\n' >&2
+          exit 1
+        fi
+
         if [ -n "$FEED" ] && [ -n "$FEEDS" ]; then
           printf 'Specify either feed or feeds, not both.\n' >&2
-          exit 1
-        fi
-
-        if [ "$PURPOSE" = "docker-build" ] && [ -n "$FEEDS" ]; then
-          printf 'The docker-build purpose requires one setup-maze step per Feed; pass feed rather than feeds.\n' >&2
-          exit 1
-        fi
-
-        if [ "$PURPOSE" = "docker-build" ] && [ -z "$FEED" ]; then
-          printf 'The docker-build purpose requires feed so setup-maze can request a Docker build token.\n' >&2
           exit 1
         fi
 
@@ -224,11 +221,6 @@ runs:
 
         if [ -n "$PACKAGE_NAME" ] && [ "$PURPOSE" != "publish" ]; then
           printf 'The package input is only valid with purpose: publish.\n' >&2
-          exit 1
-        fi
-
-        if [ -n "$SECRET_ID" ] && [ "$PURPOSE" != "docker-build" ]; then
-          printf 'The secret-id input is only valid with purpose: docker-build.\n' >&2
           exit 1
         fi
 
@@ -275,7 +267,7 @@ runs:
         printf 'setup_invocation_id=setup-maze_%s\n' "$random_hex" >> "$GITHUB_OUTPUT"
 
     - id: exchange
-      if: ${{ (inputs.feed != '' || inputs.feeds != '') && inputs.purpose != 'docker-build' }}
+      if: ${{ inputs.feed != '' || inputs.feeds != '' }}
       shell: bash
       env:
         FEED: ${{ inputs.feed }}
@@ -306,10 +298,11 @@ runs:
         "$MAZE_BINARY" "${args[@]}"
 
     - id: token-output
-      if: ${{ (inputs.feed != '' || inputs.feeds != '') && inputs.purpose != 'docker-build' }}
+      if: ${{ inputs.feed != '' || inputs.feeds != '' }}
       shell: bash
       env:
         PACKAGE_MAZE_TOKEN: ${{ steps.exchange.outputs.token }}
+        TOKEN_FILE: ${{ inputs.token-file }}
       run: |
         set -euo pipefail
         if [[ "$PACKAGE_MAZE_TOKEN" == *$'\n'* || "$PACKAGE_MAZE_TOKEN" == *$'\r'* || ! "$PACKAGE_MAZE_TOKEN" =~ ^[A-Za-z0-9._~+=-]+$ ]]; then
@@ -317,9 +310,21 @@ runs:
           exit 1
         fi
         printf 'token=%s\n' "$PACKAGE_MAZE_TOKEN" >> "$GITHUB_OUTPUT"
+        if [ "$TOKEN_FILE" = "true" ]; then
+          umask 077
+          token_file="$(mktemp "${RUNNER_TEMP}/packagemaze-token.XXXXXXXX")"
+          chmod 0600 "$token_file"
+          printf '%s' "$PACKAGE_MAZE_TOKEN" > "$token_file"
+          if [[ "$token_file" == *$'\n'* || "$token_file" == *$'\r'* ]]; then
+            rm -f "$token_file"
+            printf 'Runner temp token file path contains invalid characters.\n' >&2
+            exit 1
+          fi
+          printf 'token_file=%s\n' "$token_file" >> "$GITHUB_OUTPUT"
+        fi
 
     - name: Show PackageMaze Build
-      if: ${{ (inputs.feed != '' || inputs.feeds != '') && inputs.purpose != 'docker-build' && steps.exchange.outputs.build_number != '' }}
+      if: ${{ (inputs.feed != '' || inputs.feeds != '') && steps.exchange.outputs.build_number != '' }}
       shell: bash
       env:
         BUILD_NUMBER: ${{ steps.exchange.outputs.build_number }}
@@ -339,95 +344,3 @@ runs:
           fi
         fi
         printf 'PackageMaze Build #%s: %s\n' "$BUILD_NUMBER" "$BUILD_URL"
-
-    - id: docker-secrets
-      if: ${{ inputs.feed != '' && inputs.purpose == 'docker-build' }}
-      shell: bash
-      env:
-        FEED: ${{ inputs.feed }}
-        MAZE_BINARY: ${{ steps.install.outputs.binary }}
-        REQUESTED_SECRET_ID: ${{ inputs.secret-id }}
-        SETUP_INVOCATION_ID: ${{ steps.setup-context.outputs.setup_invocation_id }}
-      run: |
-        set -euo pipefail
-        umask 077
-
-        has_newline() {
-          [[ "$1" == *$'\n'* || "$1" == *$'\r'* ]]
-        }
-
-        https_url_re='^https://([A-Za-z0-9._-]+|\[[0-9A-Fa-f:]+\])(:[0-9]+)?(/[A-Za-z0-9._~/%+-]*)?$'
-        loopback_http_re='^http://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?(/[A-Za-z0-9._~/%+-]*)?$'
-
-        bundle_args=(auth docker-bundle --feed "$FEED" --purpose docker-build --setup-invocation-id "$SETUP_INVOCATION_ID" --output-dir "$RUNNER_TEMP" --format shell)
-        if [ -n "$REQUESTED_SECRET_ID" ]; then
-          bundle_args+=(--secret-id "$REQUESTED_SECRET_ID")
-        fi
-
-        bundle_file="$(mktemp "${RUNNER_TEMP}/packagemaze-docker-bundle.XXXXXXXX")"
-        trap 'rm -f "$bundle_file"' EXIT
-        "$MAZE_BINARY" "${bundle_args[@]}" > "$bundle_file"
-        unset MAZE_DOCKER_SECRET_ID MAZE_DOCKER_SECRET_PATH MAZE_DOCKER_SECRET_ARGS MAZE_DOCKER_SECRET_FILES MAZE_FEED MAZE_FEED_BASE_URL MAZE_ARTIFACT_PROTOCOL MAZE_TOKEN_EXPIRES_AT MAZE_BUILD_NUMBER MAZE_BUILD_URL
-        # shellcheck disable=SC1090
-        . "$bundle_file"
-        rm -f "$bundle_file"
-
-        secret_id="${MAZE_DOCKER_SECRET_ID:-}"
-        secret_file="${MAZE_DOCKER_SECRET_PATH:-}"
-        secret_args="${MAZE_DOCKER_SECRET_ARGS:-}"
-        secret_files="${MAZE_DOCKER_SECRET_FILES:-}"
-        BUILD_NUMBER="${MAZE_BUILD_NUMBER:-}"
-        BUILD_URL="${MAZE_BUILD_URL:-}"
-        unset MAZE_DOCKER_SECRET_ID MAZE_DOCKER_SECRET_PATH MAZE_DOCKER_SECRET_ARGS MAZE_DOCKER_SECRET_FILES MAZE_FEED MAZE_FEED_BASE_URL MAZE_ARTIFACT_PROTOCOL MAZE_TOKEN_EXPIRES_AT MAZE_BUILD_NUMBER MAZE_BUILD_URL
-
-        if [ -z "$secret_id" ] || has_newline "$secret_id" || [[ ! "$secret_id" =~ ^packagemaze[_-][a-z0-9]+([_.-][a-z0-9]+)*$ ]]; then
-          printf 'Docker secret-id from maze auth docker-bundle is missing or invalid.\n' >&2
-          exit 1
-        fi
-        secret_id_lower="$(printf '%s' "$secret_id" | tr '[:upper:]' '[:lower:]')"
-        if [[ "$secret_id_lower" =~ (^|[_.-])token([_.-]|$) ]]; then
-          printf 'Docker secret-id must not include a token segment; use a bundle id such as packagemaze_npm or packagemaze_pypi.\n' >&2
-          exit 1
-        fi
-        if [ -z "$secret_file" ] || has_newline "$secret_file" || [ ! -f "$secret_file" ]; then
-          printf 'Docker secret bundle file from maze auth docker-bundle is missing or invalid.\n' >&2
-          exit 1
-        fi
-        if [ -z "$secret_args" ] || has_newline "$secret_args" || [ -z "$secret_files" ] || has_newline "$secret_files"; then
-          printf 'Docker secret outputs from maze auth docker-bundle are missing or invalid.\n' >&2
-          exit 1
-        fi
-        if [ -n "$BUILD_NUMBER" ]; then
-          if has_newline "$BUILD_NUMBER" || [[ ! "$BUILD_NUMBER" =~ ^[A-Za-z0-9._-]+$ ]]; then
-            printf 'Build number for docker-build contains invalid characters.\n' >&2
-            exit 1
-          fi
-        fi
-        if [ -n "$BUILD_URL" ]; then
-          if has_newline "$BUILD_URL" || { [[ ! "$BUILD_URL" =~ $https_url_re ]] && [[ ! "$BUILD_URL" =~ $loopback_http_re ]]; }; then
-            printf 'Build URL for docker-build must be a single-line https:// URL.\n' >&2
-            exit 1
-          fi
-          printf 'PackageMaze Build #%s: %s\n' "$BUILD_NUMBER" "$BUILD_URL"
-        fi
-
-        delim_hex="$(LC_ALL=C od -An -N16 -tx1 /dev/urandom | tr -d '[:space:]')"
-        if [[ ! "$delim_hex" =~ ^[0-9a-f]{32}$ ]]; then
-          printf 'Could not generate a GitHub output delimiter.\n' >&2
-          exit 1
-        fi
-        output_delim="PACKAGEMAZE_SECRET_FILES_${delim_hex}"
-        {
-          if [ -n "$BUILD_NUMBER" ]; then
-            printf 'build_number=%s\n' "$BUILD_NUMBER"
-          fi
-          if [ -n "$BUILD_URL" ]; then
-            printf 'build_url=%s\n' "$BUILD_URL"
-          fi
-          printf 'secret_files<<%s\n' "$output_delim"
-          printf '%s\n' "$secret_files"
-          printf '%s\n' "$output_delim"
-          printf 'secret_args=%s\n' "$secret_args"
-          printf 'secret_id=%s\n' "$secret_id"
-          printf 'secret_path=%s\n' "$secret_file"
-        } >> "$GITHUB_OUTPUT"
