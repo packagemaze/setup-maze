@@ -32,7 +32,7 @@ jobs:
           set -euo pipefail
           "$BINARY" version
           maze version
-          "$BINARY" auth docker-bundle --help
+          "$BINARY" auth exchange-oidc --help
 
       - name: Check the pinned release installs for PowerShell steps
         if: runner.os == 'Windows'
@@ -42,7 +42,7 @@ jobs:
         run: |
           & $env:BINARY version
           maze version
-          & $env:BINARY auth docker-bundle --help
+          & $env:BINARY auth exchange-oidc --help
 
       - id: fake_release
         name: Create fake release assets
@@ -247,72 +247,63 @@ jobs:
           set -euo pipefail
           test "$TOKEN" = "fake-publish-token"
 
-      - id: docker_token
+      - id: install_token_file
         uses: ./
         with:
           release-base-url: http://127.0.0.1:8765
           sha256: ${{ steps.fake_release.outputs.sha256 }}
           feed: org/feed
-          purpose: docker-build
+          token-file: "true"
 
-      - name: Check Docker secret outputs
+      - name: Check token-file output
         env:
-          BUILD_NUMBER: ${{ steps.docker_token.outputs.build_number }}
-          BUILD_URL: ${{ steps.docker_token.outputs.build_url }}
-          SECRET_ARGS: ${{ steps.docker_token.outputs.secret_args }}
-          SECRET_FILES: ${{ steps.docker_token.outputs.secret_files }}
-          SECRET_ID: ${{ steps.docker_token.outputs.secret_id }}
-          SECRET_PATH: ${{ steps.docker_token.outputs.secret_path }}
-          TOKEN: ${{ steps.docker_token.outputs.token }}
+          BUILD_NUMBER: ${{ steps.install_token_file.outputs.build_number }}
+          BUILD_URL: ${{ steps.install_token_file.outputs.build_url }}
+          TOKEN: ${{ steps.install_token_file.outputs.token }}
+          TOKEN_FILE: ${{ steps.install_token_file.outputs.token_file }}
         run: |
           set -euo pipefail
           test "$BUILD_NUMBER" = "482"
           test "$BUILD_URL" = "https://www.packagemaze.com/org/builds/482"
-          test -z "$TOKEN"
-          test "$SECRET_ID" = "packagemaze_npm"
-          test -n "$SECRET_ARGS"
-          test -f "$SECRET_PATH"
-          test "${SECRET_FILES#packagemaze_npm=}" = "$SECRET_PATH"
-          grep -q "fake-docker-token" "$SECRET_PATH"
-          grep -q "PACKAGEMAZE_NPM_FEED_URL='https://pkg.packagemaze.com/org/feed/'" "$SECRET_PATH"
-          if grep -Fq "$BUILD_URL" "$SECRET_PATH"; then exit 1; fi
-          if grep -q "MAZE_BUILD_NUMBER" "$SECRET_PATH"; then exit 1; fi
-          if grep -q "MAZE_BUILD_URL" "$SECRET_PATH"; then exit 1; fi
-          if grep -q "MAZE_TOKEN" "$SECRET_PATH"; then exit 1; fi
-          if grep -q "COREPACK_NPM_TOKEN" "$SECRET_PATH"; then exit 1; fi
-          (
-            . "$SECRET_PATH"
-            test -z "${MAZE_BUILD_NUMBER:-}"
-            test -z "${MAZE_BUILD_URL:-}"
-            test -z "${MAZE_TOKEN:-}"
-            test -z "${PACKAGEMAZE_NPM_TOKEN:-}"
-            test -f "$NPM_CONFIG_USERCONFIG"
-            grep -q "registry=https://pkg.packagemaze.com/org/feed/" "$NPM_CONFIG_USERCONFIG"
-            grep -q "fake-docker-token" "$NPM_CONFIG_USERCONFIG"
-            test "$COREPACK_NPM_REGISTRY" = "https://pkg.packagemaze.com/org/feed/"
-            test -z "${COREPACK_NPM_TOKEN:-}"
-          )
+          test "$TOKEN" = "fake-install-token"
+          test -f "$TOKEN_FILE"
+          test "$(cat "$TOKEN_FILE")" = "fake-install-token"
+          if [ "$RUNNER_OS" != "Windows" ]; then
+            if stat -f '%Lp' "$TOKEN_FILE" >/dev/null 2>&1; then
+              mode="$(stat -f '%Lp' "$TOKEN_FILE")"
+            else
+              mode="$(stat -c '%a' "$TOKEN_FILE")"
+            fi
+            test "$mode" = "600"
+          fi
 
-      - id: legacy_build_docker
-        uses: ./
-        with:
-          release-base-url: http://127.0.0.1:8765
-          sha256: ${{ steps.fake_release.outputs.sha256 }}
-          feed: org/legacy-build
-          purpose: docker-build
-
-      - name: Check older server omits Docker Build outputs cleanly
-        env:
-          BUILD_NUMBER: ${{ steps.legacy_build_docker.outputs.build_number }}
-          BUILD_URL: ${{ steps.legacy_build_docker.outputs.build_url }}
-          SECRET_PATH: ${{ steps.legacy_build_docker.outputs.secret_path }}
+      - name: Create Docker BuildKit secret smoke file
+        if: runner.os == 'Linux'
         run: |
-          set -euo pipefail
-          test -z "$BUILD_NUMBER"
-          test -z "$BUILD_URL"
-          test -f "$SECRET_PATH"
-          if grep -q "MAZE_BUILD_NUMBER" "$SECRET_PATH"; then exit 1; fi
-          if grep -q "MAZE_BUILD_URL" "$SECRET_PATH"; then exit 1; fi
+          cat > Dockerfile.packagemaze-token-file-smoke <<'DOCKERFILE'
+          # syntax=docker/dockerfile:1.7
+          FROM alpine:3.20
+          RUN --mount=type=secret,id=maze_token \
+              test "$(cat /run/secrets/maze_token)" = "fake-install-token"
+          DOCKERFILE
+
+      - name: Build Docker smoke with token_file via BuildKit secret
+        if: runner.os == 'Linux'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile.packagemaze-token-file-smoke
+          secret-files: |
+            maze_token=${{ steps.install_token_file.outputs.token_file }}
+
+      - name: Remove token_file after Docker smoke
+        if: always()
+        env:
+          TOKEN_FILE: ${{ steps.install_token_file.outputs.token_file }}
+        run: |
+          if [ -n "$TOKEN_FILE" ]; then
+            rm -f "$TOKEN_FILE"
+          fi
 
       - id: server_build_values
         uses: ./
@@ -320,18 +311,15 @@ jobs:
           release-base-url: http://127.0.0.1:8765
           sha256: ${{ steps.fake_release.outputs.sha256 }}
           feed: org/mismatched-build
-          purpose: docker-build
 
-      - name: Check Docker exchange trusts server Build outputs
+      - name: Check exchange trusts server Build outputs
         env:
           BUILD_NUMBER: ${{ steps.server_build_values.outputs.build_number }}
           BUILD_URL: ${{ steps.server_build_values.outputs.build_url }}
-          SECRET_PATH: ${{ steps.server_build_values.outputs.secret_path }}
         run: |
           set -euo pipefail
           test "$BUILD_NUMBER" = "not-a-number"
           test "$BUILD_URL" = "https://www.packagemaze.com/org/builds/482"
-          test -f "$SECRET_PATH"
 
       - id: server_partial_build_values
         uses: ./
@@ -339,20 +327,32 @@ jobs:
           release-base-url: http://127.0.0.1:8765
           sha256: ${{ steps.fake_release.outputs.sha256 }}
           feed: org/incomplete-build
-          purpose: docker-build
 
-      - name: Check Docker exchange passes through partial server Build outputs
+      - name: Check exchange passes through partial server Build outputs
         env:
           BUILD_NUMBER: ${{ steps.server_partial_build_values.outputs.build_number }}
           BUILD_URL: ${{ steps.server_partial_build_values.outputs.build_url }}
-          SECRET_PATH: ${{ steps.server_partial_build_values.outputs.secret_path }}
         run: |
           set -euo pipefail
           test "$BUILD_NUMBER" = "482"
           test -z "$BUILD_URL"
-          test -f "$SECRET_PATH"
 
-      - id: invalid_docker_token_secret_id
+      - id: invalid_remote_http_build_url
+        uses: ./
+        continue-on-error: true
+        with:
+          release-base-url: http://127.0.0.1:8765
+          sha256: ${{ steps.fake_release.outputs.sha256 }}
+          feed: org/remote-http-build-url
+
+      - name: Check build_url validation rejects non-loopback http URLs
+        env:
+          OUTCOME: ${{ steps.invalid_remote_http_build_url.outcome }}
+        run: |
+          set -euo pipefail
+          test "$OUTCOME" = "failure"
+
+      - id: invalid_docker_purpose
         uses: ./
         continue-on-error: true
         with:
@@ -360,330 +360,44 @@ jobs:
           sha256: ${{ steps.fake_release.outputs.sha256 }}
           feed: org/feed
           purpose: docker-build
-          secret-id: packagemaze_npm_token
 
-      - name: Check Docker secret id validation rejects token-looking ids
+      - name: Check retired docker-build purpose is refused
         env:
-          OUTCOME: ${{ steps.invalid_docker_token_secret_id.outcome }}
+          OUTCOME: ${{ steps.invalid_docker_purpose.outcome }}
         run: |
           set -euo pipefail
           test "$OUTCOME" = "failure"
 
-      - id: invalid_docker_upper_token_secret_id
+      - id: invalid_token_file_value
         uses: ./
         continue-on-error: true
         with:
           release-base-url: http://127.0.0.1:8765
           sha256: ${{ steps.fake_release.outputs.sha256 }}
           feed: org/feed
-          purpose: docker-build
-          secret-id: packagemaze_npm_TOKEN
+          token-file: maybe
 
-      - name: Check Docker secret id validation rejects uppercase token ids
+      - name: Check invalid token-file boolean is refused
         env:
-          OUTCOME: ${{ steps.invalid_docker_upper_token_secret_id.outcome }}
+          OUTCOME: ${{ steps.invalid_token_file_value.outcome }}
         run: |
           set -euo pipefail
           test "$OUTCOME" = "failure"
 
-      - id: invalid_docker_upper_custom_secret_id
+      - id: invalid_token_file_without_feed
         uses: ./
         continue-on-error: true
         with:
           release-base-url: http://127.0.0.1:8765
           sha256: ${{ steps.fake_release.outputs.sha256 }}
-          feed: org/feed
-          purpose: docker-build
-          secret-id: packagemaze_npm_Admin
+          token-file: "true"
 
-      - name: Check Docker secret id validation rejects uppercase custom ids
+      - name: Check token-file requires feed or feeds
         env:
-          OUTCOME: ${{ steps.invalid_docker_upper_custom_secret_id.outcome }}
+          OUTCOME: ${{ steps.invalid_token_file_without_feed.outcome }}
         run: |
           set -euo pipefail
           test "$OUTCOME" = "failure"
-
-      - id: invalid_docker_missing_metadata
-        uses: ./
-        continue-on-error: true
-        with:
-          release-base-url: http://127.0.0.1:8765
-          sha256: ${{ steps.fake_release.outputs.sha256 }}
-          feed: org/missing-metadata
-          purpose: docker-build
-
-      - name: Check Docker metadata validation requires feed base URL
-        env:
-          OUTCOME: ${{ steps.invalid_docker_missing_metadata.outcome }}
-          SECRET_ARGS: ${{ steps.invalid_docker_missing_metadata.outputs.secret_args }}
-          SECRET_FILES: ${{ steps.invalid_docker_missing_metadata.outputs.secret_files }}
-          SECRET_ID: ${{ steps.invalid_docker_missing_metadata.outputs.secret_id }}
-          SECRET_PATH: ${{ steps.invalid_docker_missing_metadata.outputs.secret_path }}
-        run: |
-          set -euo pipefail
-          test "$OUTCOME" = "failure"
-          test -z "$SECRET_ARGS"
-          test -z "$SECRET_FILES"
-          test -z "$SECRET_ID"
-          test -z "$SECRET_PATH"
-
-      - id: invalid_docker_absent_metadata
-        uses: ./
-        continue-on-error: true
-        with:
-          release-base-url: http://127.0.0.1:8765
-          sha256: ${{ steps.fake_release.outputs.sha256 }}
-          feed: org/old-cli
-          purpose: docker-build
-
-      - name: Check Docker metadata validation handles absent old CLI metadata
-        env:
-          OUTCOME: ${{ steps.invalid_docker_absent_metadata.outcome }}
-          SECRET_ARGS: ${{ steps.invalid_docker_absent_metadata.outputs.secret_args }}
-          SECRET_FILES: ${{ steps.invalid_docker_absent_metadata.outputs.secret_files }}
-          SECRET_ID: ${{ steps.invalid_docker_absent_metadata.outputs.secret_id }}
-          SECRET_PATH: ${{ steps.invalid_docker_absent_metadata.outputs.secret_path }}
-        run: |
-          set -euo pipefail
-          test "$OUTCOME" = "failure"
-          test -z "$SECRET_ARGS"
-          test -z "$SECRET_FILES"
-          test -z "$SECRET_ID"
-          test -z "$SECRET_PATH"
-
-      - id: invalid_docker_unsupported_protocol
-        uses: ./
-        continue-on-error: true
-        with:
-          release-base-url: http://127.0.0.1:8765
-          sha256: ${{ steps.fake_release.outputs.sha256 }}
-          feed: org/unsupported
-          purpose: docker-build
-
-      - name: Check Docker metadata validation rejects unsupported protocols
-        env:
-          OUTCOME: ${{ steps.invalid_docker_unsupported_protocol.outcome }}
-          SECRET_ARGS: ${{ steps.invalid_docker_unsupported_protocol.outputs.secret_args }}
-          SECRET_FILES: ${{ steps.invalid_docker_unsupported_protocol.outputs.secret_files }}
-          SECRET_ID: ${{ steps.invalid_docker_unsupported_protocol.outputs.secret_id }}
-          SECRET_PATH: ${{ steps.invalid_docker_unsupported_protocol.outputs.secret_path }}
-        run: |
-          set -euo pipefail
-          test "$OUTCOME" = "failure"
-          test -z "$SECRET_ARGS"
-          test -z "$SECRET_FILES"
-          test -z "$SECRET_ID"
-          test -z "$SECRET_PATH"
-
-      - id: invalid_docker_remote_http_feed
-        uses: ./
-        continue-on-error: true
-        with:
-          release-base-url: http://127.0.0.1:8765
-          sha256: ${{ steps.fake_release.outputs.sha256 }}
-          feed: org/remote-http-pypi
-          purpose: docker-build
-
-      - name: Check Docker metadata validation rejects non-loopback http feed URLs
-        env:
-          OUTCOME: ${{ steps.invalid_docker_remote_http_feed.outcome }}
-          SECRET_ARGS: ${{ steps.invalid_docker_remote_http_feed.outputs.secret_args }}
-          SECRET_FILES: ${{ steps.invalid_docker_remote_http_feed.outputs.secret_files }}
-          SECRET_ID: ${{ steps.invalid_docker_remote_http_feed.outputs.secret_id }}
-          SECRET_PATH: ${{ steps.invalid_docker_remote_http_feed.outputs.secret_path }}
-        run: |
-          set -euo pipefail
-          test "$OUTCOME" = "failure"
-          test -z "$SECRET_ARGS"
-          test -z "$SECRET_FILES"
-          test -z "$SECRET_ID"
-          test -z "$SECRET_PATH"
-
-      - id: invalid_docker_injected_token
-        uses: ./
-        continue-on-error: true
-        with:
-          release-base-url: http://127.0.0.1:8765
-          sha256: ${{ steps.fake_release.outputs.sha256 }}
-          feed: org/injected-token
-          purpose: docker-build
-
-      - name: Check Docker token validation rejects newlines and control characters
-        env:
-          OUTCOME: ${{ steps.invalid_docker_injected_token.outcome }}
-          SECRET_ARGS: ${{ steps.invalid_docker_injected_token.outputs.secret_args }}
-          SECRET_FILES: ${{ steps.invalid_docker_injected_token.outputs.secret_files }}
-          SECRET_ID: ${{ steps.invalid_docker_injected_token.outputs.secret_id }}
-          SECRET_PATH: ${{ steps.invalid_docker_injected_token.outputs.secret_path }}
-        run: |
-          set -euo pipefail
-          test "$OUTCOME" = "failure"
-          test -z "$SECRET_ARGS"
-          test -z "$SECRET_FILES"
-          test -z "$SECRET_ID"
-          test -z "$SECRET_PATH"
-
-      - id: invalid_docker_injected_build_url
-        uses: ./
-        continue-on-error: true
-        with:
-          release-base-url: http://127.0.0.1:8765
-          sha256: ${{ steps.fake_release.outputs.sha256 }}
-          feed: org/injected-build-url
-          purpose: docker-build
-
-      - name: Check Docker build_url validation blocks GITHUB_OUTPUT injection
-        env:
-          BUILD_URL: ${{ steps.invalid_docker_injected_build_url.outputs.build_url }}
-          OUTCOME: ${{ steps.invalid_docker_injected_build_url.outcome }}
-          SECRET_ARGS: ${{ steps.invalid_docker_injected_build_url.outputs.secret_args }}
-          SECRET_FILES: ${{ steps.invalid_docker_injected_build_url.outputs.secret_files }}
-          SECRET_ID: ${{ steps.invalid_docker_injected_build_url.outputs.secret_id }}
-          SECRET_PATH: ${{ steps.invalid_docker_injected_build_url.outputs.secret_path }}
-        run: |
-          set -euo pipefail
-          test "$OUTCOME" = "failure"
-          test -z "$BUILD_URL"
-          test -z "$SECRET_ARGS"
-          test -z "$SECRET_FILES"
-          test -z "$SECRET_ID"
-          test -z "$SECRET_PATH"
-
-      - name: Create npm Docker smoke file
-        if: runner.os == 'Linux'
-        run: |
-          cat > Dockerfile.packagemaze-npm-smoke <<'DOCKERFILE'
-          # syntax=docker/dockerfile:1.7
-          FROM alpine:3.20
-          RUN --mount=type=secret,id=packagemaze_npm \
-              . /run/secrets/packagemaze_npm && \
-              test -z "${MAZE_TOKEN:-}" && \
-              test -z "${PACKAGEMAZE_NPM_TOKEN:-}" && \
-              test -f "$NPM_CONFIG_USERCONFIG" && \
-              grep -q "registry=https://pkg.packagemaze.com/org/feed/" "$NPM_CONFIG_USERCONFIG" && \
-              grep -q "fake-docker-token" "$NPM_CONFIG_USERCONFIG" && \
-              test "$COREPACK_NPM_REGISTRY" = "https://pkg.packagemaze.com/org/feed/" && \
-              test -z "${COREPACK_NPM_TOKEN:-}"
-          DOCKERFILE
-
-      - name: Build npm Docker smoke with secret-files
-        if: runner.os == 'Linux'
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: Dockerfile.packagemaze-npm-smoke
-          secret-files: ${{ steps.docker_token.outputs.secret_files }}
-
-      - id: docker_admin_token
-        uses: ./
-        with:
-          release-base-url: http://127.0.0.1:8765
-          sha256: ${{ steps.fake_release.outputs.sha256 }}
-          feed: org/admin
-          purpose: docker-build
-          secret-id: packagemaze_npm_admin
-
-      - name: Check custom Docker secret id output
-        env:
-          SECRET_FILES: ${{ steps.docker_admin_token.outputs.secret_files }}
-          SECRET_ID: ${{ steps.docker_admin_token.outputs.secret_id }}
-          SECRET_PATH: ${{ steps.docker_admin_token.outputs.secret_path }}
-        run: |
-          set -euo pipefail
-          test "$SECRET_ID" = "packagemaze_npm_admin"
-          test "${SECRET_FILES#packagemaze_npm_admin=}" = "$SECRET_PATH"
-          grep -q "PACKAGEMAZE_NPM_FEED_URL='https://pkg.packagemaze.com/org/admin/'" "$SECRET_PATH"
-
-      - id: docker_pypi_token
-        uses: ./
-        with:
-          release-base-url: http://127.0.0.1:8765
-          sha256: ${{ steps.fake_release.outputs.sha256 }}
-          feed: org/pypi
-          purpose: docker-build
-
-      - name: Check Docker PyPI secret outputs
-        env:
-          SECRET_ARGS: ${{ steps.docker_pypi_token.outputs.secret_args }}
-          SECRET_FILES: ${{ steps.docker_pypi_token.outputs.secret_files }}
-          SECRET_ID: ${{ steps.docker_pypi_token.outputs.secret_id }}
-          SECRET_PATH: ${{ steps.docker_pypi_token.outputs.secret_path }}
-          TOKEN: ${{ steps.docker_pypi_token.outputs.token }}
-        run: |
-          set -euo pipefail
-          test -z "$TOKEN"
-          test "$SECRET_ID" = "packagemaze_pypi"
-          test -n "$SECRET_ARGS"
-          test -f "$SECRET_PATH"
-          test "${SECRET_FILES#packagemaze_pypi=}" = "$SECRET_PATH"
-          grep -q "fake-pypi-docker-token" "$SECRET_PATH"
-          grep -q "PACKAGEMAZE_PYPI_INDEX_SCHEME='http'" "$SECRET_PATH"
-          if grep -q "MAZE_TOKEN" "$SECRET_PATH"; then exit 1; fi
-          if grep -q "UV_INDEX_PACKAGEMAZE_PASSWORD" "$SECRET_PATH"; then exit 1; fi
-          if grep -q "POETRY_HTTP_BASIC_PACKAGEMAZE_PASSWORD" "$SECRET_PATH"; then exit 1; fi
-          (
-            . "$SECRET_PATH"
-            test -z "${MAZE_TOKEN:-}"
-            test -z "${PACKAGEMAZE_PYPI_TOKEN:-}"
-            test "$PACKAGEMAZE_PYPI_INDEX_SCHEME" = "http"
-            test -f "$PIP_CONFIG_FILE"
-            grep -q "127.0.0.1:8787/org/pypi/simple/" "$PIP_CONFIG_FILE"
-            case "$PIP_INDEX_URL" in
-              http://__token__:*@127.0.0.1:8787/org/pypi/simple/) ;;
-              *) exit 1 ;;
-            esac
-            test "$UV_INDEX_URL" = "$PIP_INDEX_URL"
-          )
-
-      - name: Create PyPI Docker smoke file
-        if: runner.os == 'Linux'
-        run: |
-          cat > Dockerfile.packagemaze-pypi-smoke <<'DOCKERFILE'
-          # syntax=docker/dockerfile:1.7
-          FROM alpine:3.20
-          RUN --mount=type=secret,id=packagemaze_pypi \
-              . /run/secrets/packagemaze_pypi && \
-              test -z "${MAZE_TOKEN:-}" && \
-              test -z "${PACKAGEMAZE_PYPI_TOKEN:-}" && \
-              test "$PACKAGEMAZE_PYPI_INDEX_SCHEME" = "http" && \
-              test -f "$PIP_CONFIG_FILE" && \
-              grep -q "127.0.0.1:8787/org/pypi/simple/" "$PIP_CONFIG_FILE" && \
-              test "$UV_INDEX_URL" = "$PIP_INDEX_URL"
-          DOCKERFILE
-
-      - name: Build PyPI Docker smoke with secret_args
-        if: runner.os == 'Linux'
-        run: docker buildx build ${{ steps.docker_pypi_token.outputs.secret_args }} -f Dockerfile.packagemaze-pypi-smoke .
-
-      - name: Create multi-feed Docker smoke file
-        if: runner.os == 'Linux'
-        run: |
-          cat > Dockerfile.packagemaze-multi-smoke <<'DOCKERFILE'
-          # syntax=docker/dockerfile:1.7
-          FROM alpine:3.20
-          RUN --mount=type=secret,id=packagemaze_npm \
-              --mount=type=secret,id=packagemaze_pypi \
-              . /run/secrets/packagemaze_npm && \
-              ( . /run/secrets/packagemaze_pypi && test -f "$PIP_CONFIG_FILE" && grep -q "fake-pypi-docker-token" "$PIP_CONFIG_FILE" ) && \
-              test -f "$NPM_CONFIG_USERCONFIG" && \
-              . /run/secrets/packagemaze_pypi && \
-              test -f "$NPM_CONFIG_USERCONFIG" && \
-              test -f "$PIP_CONFIG_FILE" && \
-              grep -q "fake-docker-token" "$NPM_CONFIG_USERCONFIG" && \
-              grep -q "fake-pypi-docker-token" "$PIP_CONFIG_FILE"
-          RUN if grep -R "fake-docker-token" /tmp 2>/dev/null; then exit 1; fi && \
-              if grep -R "fake-pypi-docker-token" /tmp 2>/dev/null; then exit 1; fi
-          DOCKERFILE
-
-      - name: Build multi-feed Docker smoke with secret-files
-        if: runner.os == 'Linux'
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: Dockerfile.packagemaze-multi-smoke
-          secret-files: |
-            ${{ steps.docker_token.outputs.secret_files }}
-            ${{ steps.docker_pypi_token.outputs.secret_files }}
 
       - name: Check no step negates a command to assert
         run: |
@@ -702,9 +416,9 @@ jobs:
           set -euo pipefail
           request_log="${RUNNER_TEMP}/maze-exchange-requests.tsv"
           test -f "$request_log"
-          test "$(wc -l < "$request_log" | tr -d '[:space:]')" = "19"
+          test "$(wc -l < "$request_log" | tr -d '[:space:]')" = "8"
           cut -f1 "$request_log" | grep -Eq '^setup-maze_[0-9a-f]{32}$'
-          test "$(cut -f1 "$request_log" | sort -u | wc -l | tr -d '[:space:]')" = "19"
+          test "$(cut -f1 "$request_log" | sort -u | wc -l | tr -d '[:space:]')" = "8"
           test "$(grep -c -- '--setup-invocation-id' "$request_log" || true)" = "0"
 
       - id: multi_feed_newline
@@ -846,22 +560,6 @@ jobs:
       - name: Check package validation
         env:
           OUTCOME: ${{ steps.invalid_package.outcome }}
-        run: |
-          set -euo pipefail
-          test "$OUTCOME" = "failure"
-
-      - id: invalid_secret_id
-        uses: ./
-        continue-on-error: true
-        with:
-          release-base-url: http://127.0.0.1:8765
-          sha256: ${{ steps.fake_release.outputs.sha256 }}
-          feed: org/feed
-          secret-id: packagemaze_npm
-
-      - name: Check secret-id validation
-        env:
-          OUTCOME: ${{ steps.invalid_secret_id.outcome }}
         run: |
           set -euo pipefail
           test "$OUTCOME" = "failure"
